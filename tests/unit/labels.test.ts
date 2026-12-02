@@ -93,6 +93,24 @@ describe('viewer data', () => {
     // Particles are in time order.
     for (let r = 1; r < n; r++) expect(data.meta[r * 3]!).toBeGreaterThanOrEqual(data.meta[(r - 1) * 3]!);
 
+    // Every particle says which conversation it is from. Conversations are numbered in the order
+    // they began, with no gaps, and the grouping is the store's own.
+    expect(data.session).toHaveLength(n);
+    let next = 0;
+    for (let r = 0; r < n; r++) {
+      expect(data.session[r]!).toBeLessThanOrEqual(next);
+      if (data.session[r] === next) next++;
+    }
+    expect(next).toBe(data.manifest.sessions);
+    expect(next).toBeGreaterThan(20);
+    const pkOf = new Map<number, number>();
+    for (let r = 0; r < n; r++) {
+      const pk = engine.sessionPk[data.nodeAt[r]!]!;
+      if (!pkOf.has(data.session[r]!)) pkOf.set(data.session[r]!, pk);
+      expect(pkOf.get(data.session[r]!)).toBe(pk);
+    }
+    expect(new Set(pkOf.values()).size).toBe(next);
+
     // Each demo topic has its own vocabulary. Every label word must be a topic word, and most
     // regions should be named from a single topic (a region that straddles two topics is
     // honestly labelled with a word from each).

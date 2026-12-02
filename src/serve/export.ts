@@ -47,6 +47,8 @@ export interface ViewerData {
   cluster: Uint8Array;
   /** Per particle: the highest layer of the HNSW graph the chunk is on (0 for most). */
   level: Uint8Array;
+  /** Per particle: which conversation it belongs to, numbered in the order the conversations began. */
+  session: Uint32Array;
   /** Engine node -> particle index. */
   rankOf: Int32Array;
   /** Particle index -> engine node. */
@@ -95,6 +97,20 @@ export function buildViewerData(engine: Engine, opts: { demo: boolean; model: st
   const cluster = Uint8Array.from(regions.assign);
   const level = Uint8Array.from(nodeAt, (node) => Math.min(255, engine.hnsw.level(node)));
 
+  // Conversations are numbered by when they first appear, so the number alone puts them in date
+  // order. The number says nothing else about a conversation: no title, no id from the store.
+  const session = new Uint32Array(n);
+  const sessionIndex = new Map<number, number>();
+  for (let r = 0; r < n; r++) {
+    const pk = engine.sessionPk[nodeAt[r]!]!;
+    let s = sessionIndex.get(pk);
+    if (s === undefined) {
+      s = sessionIndex.size;
+      sessionIndex.set(pk, s);
+    }
+    session[r] = s;
+  }
+
   const stats = engine.hnsw.stats();
   return {
     manifest: {
@@ -106,7 +122,7 @@ export function buildViewerData(engine: Engine, opts: { demo: boolean; model: st
       knn: KNN,
       projects: ordered.map(([id, count], index) => ({ index, name: engine.projectName(id), count })),
       clusters,
-      sessions: new Set(engine.sessionPk).size,
+      sessions: sessionIndex.size,
       from: n ? engine.ts[nodeAt[0]!]! : 0,
       to: n ? engine.ts[nodeAt[n - 1]!]! : 0,
       hnsw: { M: engine.hnsw.params.M, M0: engine.hnsw.params.M0, efConstruction: engine.hnsw.params.efConstruction, maxLevel: stats.maxLevel, meanDegree0: stats.meanDegree0 },
@@ -118,6 +134,7 @@ export function buildViewerData(engine: Engine, opts: { demo: boolean; model: st
     sentences,
     cluster,
     level,
+    session,
     rankOf,
     nodeAt,
   };

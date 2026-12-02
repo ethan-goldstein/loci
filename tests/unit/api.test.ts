@@ -9,7 +9,7 @@ const HEADER = 'x-loci-store';
 const N = 2;
 const KNN = 2;
 const MANIFEST = { n: N, dim: 4, demo: true, model: 'demo-hash', textureSize: 2, knn: KNN, projects: [], clusters: [], sessions: 1, from: 0, to: 1 };
-const BYTES: Record<string, number> = { pos: N * 3 * 4, home: N * 3 * 4, knn: N * KNN * 4, meta: N * 3 * 4, sentences: N, cluster: N, level: N };
+const BYTES: Record<string, number> = { pos: N * 3 * 4, home: N * 3 * 4, knn: N * KNN * 4, meta: N * 3 * 4, sentences: N, cluster: N, level: N, session: N * 4 };
 
 type Api = typeof import('../../web/api.ts');
 let api: Api;
@@ -48,7 +48,7 @@ describe('a page and a store that can reload', () => {
     const corpus = await api.loadCorpus();
     expect(corpus.manifest.n).toBe(N);
     expect(corpus.pos.length).toBe(N * 3);
-    expect(calls.length).toBe(8);
+    expect(calls.length).toBe(9);
     await expect(api.search('notes', 'bm25', null)).resolves.toMatchObject({ hits: [] });
     expect(stale).not.toHaveBeenCalled();
   });
@@ -69,7 +69,7 @@ describe('a page and a store that can reload', () => {
     api.onStoreChanged(stale);
     const corpus = await api.loadCorpus();
     expect(corpus.manifest.n).toBe(N);
-    expect(calls.length).toBe(16);
+    expect(calls.length).toBe(18);
     expect(stale).not.toHaveBeenCalled(); // nothing was loaded yet, so nothing was stale
     // It settled on the newer copy: an answer from it is accepted.
     await expect(api.search('notes', 'bm25', null)).resolves.toBeDefined();
@@ -78,7 +78,7 @@ describe('a page and a store that can reload', () => {
   it('gives up with a plain message when the store never holds still', async () => {
     versionFor = (_url, call) => `v${call}`;
     await expect(api.loadCorpus()).rejects.toThrow('kept changing while it loaded');
-    expect(calls.length).toBe(24); // three rounds, then stop: never a loop
+    expect(calls.length).toBe(27); // three rounds, then stop: never a loop
   });
 
   it('never calls anything stale when the server sends no version', async () => {

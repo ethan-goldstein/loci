@@ -132,26 +132,28 @@ export interface Corpus {
   cluster: Uint8Array;
   /** Highest layer of the index graph each particle is on (0 for most). */
   level: Uint8Array;
+  /** Which conversation each particle belongs to, numbered in the order the conversations began. */
+  session: Uint32Array;
 }
 
 export async function loadCorpus(): Promise<Corpus> {
   return checked(provider ? await (await provider).loadCorpus() : await loadFromServer());
 }
 
-const BUFFERS = ['pos', 'home', 'knn', 'meta', 'sentences', 'cluster', 'level'] as const;
+const BUFFERS = ['pos', 'home', 'knn', 'meta', 'sentences', 'cluster', 'level', 'session'] as const;
 
 async function loadFromServer(attempt = 0): Promise<Corpus> {
   storeVersion = null; // nothing is loaded yet, so nothing can be stale
   const [first, ...rest] = await Promise.all([request('/api/manifest'), ...BUFFERS.map((name) => request(`/api/buffers/${name}`))]);
   const responses = [first!, ...rest];
-  // Eight requests, and the server may have swapped in a new copy between two of them.
+  // Nine requests, and the server may have swapped in a new copy between two of them.
   const versions = new Set(responses.map((r) => r.headers.get(STORE_HEADER)));
   if (versions.size > 1) {
     if (attempt < 2) return loadFromServer(attempt + 1);
     throw new Error('The store kept changing while it loaded. Reload the page in a moment.');
   }
   const manifest = (await first!.json()) as Manifest;
-  const [pos, home, knn, meta, sentences, cluster, level] = await Promise.all(rest.map((r) => r.arrayBuffer()));
+  const [pos, home, knn, meta, sentences, cluster, level, session] = await Promise.all(rest.map((r) => r.arrayBuffer()));
   storeVersion = first!.headers.get(STORE_HEADER);
   return {
     manifest,
@@ -162,6 +164,7 @@ async function loadFromServer(attempt = 0): Promise<Corpus> {
     sentences: new Uint8Array(sentences!),
     cluster: new Uint8Array(cluster!),
     level: new Uint8Array(level!),
+    session: new Uint32Array(session!),
   };
 }
 
@@ -179,6 +182,7 @@ function checked(corpus: Corpus): Corpus {
     corpus.sentences.length === n &&
     corpus.cluster.length === n &&
     corpus.level.length === n &&
+    corpus.session.length === n &&
     Array.isArray(manifest.clusters) &&
     Array.isArray(manifest.projects);
   if (!ok) throw new Error('The data does not match its manifest');
