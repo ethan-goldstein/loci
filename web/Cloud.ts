@@ -129,7 +129,8 @@ const POINT_VERT = /* glsl */ `
     float isHover = abs(aRank - uHover) < 1e-7 ? 1.0 : 0.0;
     float isSel = abs(aRank - uSelected) < 1e-7 ? 1.0 : 0.0;
     float glow = max(max(aGlow, isHover), isSel);
-    float base = mix(1.0, 1.55, 1.0 - aRole); // what you typed is drawn a little larger
+    // What you typed is drawn a little larger. Less so in rows and columns, where it would make them ragged.
+    float base = mix(1.0, mix(1.55, 1.3, uFlat), 1.0 - aRole);
     float twinkle = 0.88 + 0.12 * sin(uTime * 1.7 + aSeed * 120.0);
     float scale = uPixelRatio * uScale;
     // Perspective attenuation, referenced to a viewing distance of 3 units.

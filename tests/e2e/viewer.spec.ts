@@ -157,6 +157,19 @@ test('arrange by: the same particles glide into a timeline and back', async ({ p
   expect(flat.maxX).toBeGreaterThan(halfW * 0.8);
   expect(flat.firstX).toBeLessThan(flat.lastX);
 
+  // The timeline brings its own marks: a name for each of the six lanes, and dates along the bottom.
+  const names = page.locator('#marks button.mark-name');
+  await expect(names).toHaveCount(6);
+  expect(Number(await canvas.getAttribute('data-marks'))).toBeGreaterThan(8);
+  await expect.poll(async () => page.locator('#marks .mark').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5).length), { timeout: 20_000 }).toBeGreaterThan(8);
+  expect((await page.locator('#marks .mark-tick').allTextContents()).join(' ')).toMatch(/2026/);
+  // A lane's name is its project: clicking it is the legend's click, and clicking again undoes it.
+  await names.first().click();
+  await expect(names.first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#legend button').first()).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#legend button').first().click();
+  await expect(names.first()).toHaveAttribute('aria-pressed', 'false');
+
   // Search still works on the rearranged particles.
   await page.locator('#q').fill('satellite orbit');
   await page.locator('#q').press('Enter');
@@ -172,6 +185,7 @@ test('arrange by: the same particles glide into a timeline and back', async ({ p
   await expect(canvas).toHaveAttribute('data-arrange', 'map');
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
   await expect(page.locator('#labels')).toBeVisible();
+  await expect(page.locator('#marks .mark')).toHaveCount(0);
   expect((await spread(page)).maxZ).toBeGreaterThan(0.05);
 
   // The choice is remembered, and the address can ask for another without changing what is remembered.
@@ -361,6 +375,11 @@ test('conversation text is never interpreted as markup', async ({ page }) => {
   await page.locator('#repeats-close').click();
   expect(await page.locator('#labels img, #labels b, #legend i, #legend script').count()).toBe(0);
   await expect(page.locator('#legend .name').first()).toContainText('<i>italic</i>');
+  // A lane name on the timeline is the same project name, and is text there too.
+  await page.keyboard.press('2');
+  await expect(page.locator('#marks button.mark-name').first()).toContainText('<i>italic</i>');
+  expect(await page.locator('#marks i, #marks script, #marks img, #marks b').count()).toBe(0);
+  await page.keyboard.press('1');
   await page.locator('#q').fill('satellite orbit');
   await page.locator('#q').press('Enter');
   await expect(page.locator('#results-list li')).toHaveCount(12);

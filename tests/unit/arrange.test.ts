@@ -206,10 +206,20 @@ describe('the timeline arrangement', () => {
     const ticks = a.marks.filter((m) => m.kind === 'tick');
     expect(ticks.length).toBeGreaterThan(3);
     for (let i = 1; i < ticks.length; i++) expect(ticks[i]!.at[0]).toBeGreaterThan(ticks[i - 1]!.at[0]);
-    // Names sit above their lane's bars; dates sit below the last lane.
-    let lowest = Infinity;
-    for (let i = 0; i < input.n; i++) lowest = Math.min(lowest, point(a, i)[1]);
-    for (const t of ticks) expect(t.at[1]).toBeLessThan(lowest);
+    // A name sits just under its own lane's bars and above the next lane's; dates sit below everything.
+    const lo = new Array<number>(lanes).fill(Infinity);
+    const hi = new Array<number>(lanes).fill(-Infinity);
+    for (let i = 0; i < input.n; i++) {
+      lo[laneOf(i)] = Math.min(lo[laneOf(i)]!, point(a, i)[1]);
+      hi[laneOf(i)] = Math.max(hi[laneOf(i)]!, point(a, i)[1]);
+    }
+    names.forEach((m, l) => {
+      expect(m.at[1]).toBeLessThan(lo[l]!);
+      if (l + 1 < lanes) expect(m.at[1]).toBeGreaterThan(hi[l + 1]!);
+      // Nearer to its own bars than to the lane below.
+      if (l + 1 < lanes) expect(lo[l]! - m.at[1]).toBeLessThan(m.at[1] - hi[l + 1]!);
+    });
+    for (const t of ticks) expect(t.at[1]).toBeLessThan(names[lanes - 1]!.at[1]);
     expect(a.lines.length / 6).toBe(lanes + ticks.length);
   });
 

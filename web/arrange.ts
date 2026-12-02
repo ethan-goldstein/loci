@@ -163,10 +163,12 @@ export function arrangeTimeline(input: ArrangeInput, aspect: number): Arrangemen
 
   const width = 2 * halfW;
   const height = 2 * halfH;
-  const tickBand = 0.07 * height; // room under the last lane for the dates
+  const tickBand = 0.06 * height; // room under the last lane for the dates
   const laneH = (height - tickBand) / lanes;
-  const caption = Math.min(0.26 * laneH, 0.12); // room above each lane's bars for its name
-  const barMax = (laneH - caption) * 0.94;
+  // Each lane, top to bottom: a gap, its bars, its baseline, then its name tucked under the
+  // baseline. The name sits against its own bars, well clear of the lane below.
+  const caption = Math.min(0.26 * laneH, 0.12);
+  const barMax = (laneH - caption) * 0.88;
   const binW = width / axis.bins;
   const usable = binW * 0.84; // the rest is the gap between bars
 
@@ -179,13 +181,20 @@ export function arrangeTimeline(input: ArrangeInput, aspect: number): Arrangemen
     if (c > tallest) tallest = c;
   }
 
-  // One spacing for the whole picture, so the area of a bar is its count. Start from the spacing
-  // that would make the fullest bar exactly fill its room, then shrink until whole dots fit.
-  let pitch = Math.min(0.05, usable, Math.sqrt((usable * barMax) / Math.max(1, tallest)));
-  while (Math.max(1, Math.floor(usable / pitch)) * Math.floor(barMax / pitch) < tallest) pitch *= 0.97;
-  const cols = Math.max(1, Math.floor(usable / pitch));
+  // One spacing for the whole picture, so the area of a bar is its count. A bar is a whole
+  // number of dots wide; of every width that lets the fullest bar fit its room, take the one
+  // that leaves the dots largest.
+  let pitch = 0;
+  let cols = 1;
+  for (let c = 1; c <= 64; c++) {
+    const fits = Math.min(0.05, usable / c, barMax / Math.max(1, Math.ceil(tallest / c)));
+    if (fits > pitch) {
+      pitch = fits;
+      cols = c;
+    }
+  }
 
-  const baseline = (lane: number) => halfH - (lane + 1) * laneH;
+  const baseline = (lane: number) => halfH - (lane + 1) * laneH + caption;
   const targets = new Float32Array(n * 3);
   const filled = new Uint32Array(lanes * axis.bins);
   for (let i = 0; i < n; i++) {
@@ -204,7 +213,7 @@ export function arrangeTimeline(input: ArrangeInput, aspect: number): Arrangemen
     const others = projectNames.length - named;
     marks.push({
       text: shared ? `${others} other projects` : (projectNames[lane] ?? 'no project'),
-      at: [-halfW, baseline(lane) + laneH - caption / 2, 0],
+      at: [-halfW, baseline(lane) - caption / 2, 0],
       kind: 'name',
       anchor: 'start',
       project: shared ? null : lane,
@@ -215,8 +224,8 @@ export function arrangeTimeline(input: ArrangeInput, aspect: number): Arrangemen
   const floor = baseline(lanes - 1);
   for (const tick of calendarTicks(axis.t0, axis.t0 + span)) {
     const x = -halfW + ((tick.t - axis.t0) / span) * width;
-    marks.push({ text: tick.text, at: [x, floor - tickBand * 0.55, 0], kind: 'tick', anchor: 'middle' });
-    lines.push(x, floor - tickBand * 0.22, 0, x, halfH, 0);
+    marks.push({ text: tick.text, at: [x, -halfH + tickBand * 0.4, 0], kind: 'tick', anchor: 'middle' });
+    lines.push(x, floor, 0, x, halfH, 0);
   }
 
   return { targets, box, pitch, faceOn: true, marks, lines: Float32Array.from(lines) };

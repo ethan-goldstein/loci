@@ -232,13 +232,16 @@ export class Hud {
       dot.style.background = projectColor(p.index);
       b.append(dot, make('span', 'name', p.name), make('span', 'count', p.count.toLocaleString('en-US')));
       b.title = `Show only ${p.name}`;
-      b.addEventListener('click', () => {
-        this.focused = this.focused === p.index ? null : p.index;
-        for (const [i, child] of [...this.legend.children].entries()) child.setAttribute('aria-pressed', String(this.focused === this.manifest.projects[i]!.index));
-        this.handlers.onProject(this.focused);
-      });
+      b.addEventListener('click', () => this.toggleProject(p.index));
       this.legend.append(b);
     }
+  }
+
+  /** Shows only this project, or everything again if it was already the one shown. */
+  toggleProject(index: number): void {
+    this.focused = this.focused === index ? null : index;
+    for (const [i, child] of [...this.legend.children].entries()) child.setAttribute('aria-pressed', String(this.focused === this.manifest.projects[i]!.index));
+    this.handlers.onProject(this.focused);
   }
 
   get focusedProject(): number | null {

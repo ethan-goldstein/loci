@@ -66,7 +66,8 @@ body {
 .segmented button,
 .badge,
 .tooltip,
-.cluster-label {
+.cluster-label,
+.mark {
   font-family: var(--mono);
   font-size: 11px;
   letter-spacing: 0.04em;
@@ -430,14 +431,16 @@ input[type='range']:focus-visible {
 
 /* ---- region labels ---- */
 
-.labels {
+.labels,
+.marks {
   position: fixed;
   inset: 0;
   overflow: hidden;
   pointer-events: none;
 }
 
-.cluster-label {
+.cluster-label,
+.mark {
   position: absolute;
   top: 0;
   left: 0;
@@ -458,6 +461,37 @@ input[type='range']:focus-visible {
 
 .cluster-label:hover {
   background: rgba(160, 185, 220, 0.25);
+}
+
+/* ---- marks: the names, dates and numbers that belong to an arrangement ---- */
+
+.mark {
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.25s linear;
+  will-change: transform;
+}
+
+/* A name stands for a project and can be clicked to show only that project. */
+button.mark-name {
+  cursor: pointer;
+}
+
+button.mark-name:hover {
+  background: rgba(160, 185, 220, 0.25);
+}
+
+button.mark-name[aria-pressed='true'] {
+  background: rgba(160, 185, 220, 0.3);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* A tick is a quiet scale label: muted, and nothing behind it. */
+.mark-tick {
+  padding: 0 2px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
 }
 
 /* ---- results ---- */

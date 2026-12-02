@@ -1,0 +1,170 @@
+import * as THREE from 'three';
+import type { Mark } from './arrange.ts';
+
+/**
+ * The words, numbers and hairlines that belong to an arrangement: lane names and dates on the
+ * timeline, and so on. The map has region labels (Labels.ts); every other arrangement brings its
+ * own marks, computed along with its positions in arrange.ts.
+ *
+ * Text is ordinary DOM over the canvas, pinned each frame to a place in the scene, so it stays
+ * crisp at any zoom. The guide lines are drawn in the scene itself so they sit exactly under the
+ * particles they belong to.
+ *
+ * A name stands for a project and can be clicked to show only that project. Project names come
+ * from the person's own folders, so they are written with `textContent`, never as markup.
+ */
+
+const LINE_VERT = /* glsl */ `void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const LINE_FRAG = /* glsl */ `
+  precision highp float;
+  uniform float uOpacity;
+  // The panel hairline colour, written the way the particle shaders write theirs.
+  void main() { gl_FragColor = vec4(vec3(0.63, 0.73, 0.86) * uOpacity, uOpacity); }
+`;
+
+/** How strongly the guide lines are drawn once they have faded in. */
+const LINE_STRENGTH = 0.2;
+
+interface Entry {
+  mark: Mark;
+  el: HTMLElement;
+  at: THREE.Vector3;
+  /** Size of the text in CSS pixels, measured once when it was made. */
+  w: number;
+  h: number;
+  shown: boolean;
+}
+
+export class Marks {
+  /** The guide lines. Add this to the scene. */
+  readonly group = new THREE.Group();
+  private readonly root: HTMLElement;
+  private readonly onProject: (project: number) => void;
+  private readonly material: THREE.ShaderMaterial;
+  private readonly lines: THREE.LineSegments;
+  private readonly projected = new THREE.Vector3();
+  private entries: Entry[] = [];
+  private focus: number | null = null;
+  /** Seconds still to wait before the marks appear, so they arrive with the particles and not before. */
+  private wait = 0;
+  private strength = 0;
+
+  constructor(root: HTMLElement, onProject: (project: number) => void) {
+    this.root = root;
+    this.onProject = onProject;
+    this.material = new THREE.ShaderMaterial({
+      uniforms: { uOpacity: { value: 0 } },
+      vertexShader: LINE_VERT,
+      fragmentShader: LINE_FRAG,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.lines = new THREE.LineSegments(new THREE.BufferGeometry(), this.material);
+    this.lines.frustumCulled = false;
+    this.lines.renderOrder = -1; // under the particles
+    this.lines.visible = false;
+    this.group.add(this.lines);
+  }
+
+  /** How many marks the current arrangement has. */
+  get count(): number {
+    return this.entries.length;
+  }
+
+  /**
+   * Replaces the marks. `lines` holds six numbers per guide line. `delay` is how long to wait
+   * before showing them, in seconds. An empty list clears everything at once.
+   */
+  set(marks: readonly Mark[], lines: Float32Array, delay: number): void {
+    this.root.replaceChildren();
+    this.entries = [];
+    this.wait = Math.max(0, delay);
+    this.strength = 0;
+    this.material.uniforms.uOpacity!.value = 0;
+    this.lines.geometry.dispose();
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(lines.slice(), 3));
+    this.lines.geometry = geometry;
+    this.lines.visible = lines.length > 0;
+
+    for (const mark of marks) {
+      let el: HTMLElement;
+      if (mark.kind === 'name' && mark.project !== null && mark.project !== undefined) {
+        const project = mark.project;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.title = `Show only ${mark.text}`;
+        button.setAttribute('aria-pressed', String(this.focus === project));
+        button.addEventListener('click', () => this.onProject(project));
+        el = button;
+      } else el = document.createElement('span');
+      el.className = `mark mark-${mark.kind}`;
+      el.dataset.anchor = mark.anchor;
+      el.textContent = mark.text;
+      this.root.append(el);
+      this.entries.push({ mark, el, at: new THREE.Vector3(...mark.at), w: 0, h: 0, shown: false });
+    }
+    // One layout pass for all of them; the text does not change afterwards.
+    for (const e of this.entries) {
+      e.w = e.el.offsetWidth;
+      e.h = e.el.offsetHeight;
+    }
+  }
+
+  /** Shows which project, if any, is being shown alone. */
+  setFocus(project: number | null): void {
+    this.focus = project;
+    for (const e of this.entries) if (e.mark.kind === 'name' && e.el instanceof HTMLButtonElement) e.el.setAttribute('aria-pressed', String(e.mark.project === project));
+  }
+
+  /** Places the marks for this frame. Cheap: a few dozen projections and style writes. */
+  place(camera: THREE.PerspectiveCamera, width: number, height: number, dt: number): void {
+    if (this.entries.length === 0 && !this.lines.visible) return;
+    this.wait = Math.max(0, this.wait - dt);
+    const ready = this.wait === 0;
+    if (ready) this.strength = Math.min(1, this.strength + dt * 3);
+    this.material.uniforms.uOpacity!.value = this.strength * LINE_STRENGTH;
+
+    const taken: { x0: number; x1: number; y0: number; y1: number }[] = [];
+    for (const e of this.entries) {
+      let show = ready;
+      let x = 0;
+      let y = 0;
+      if (show) {
+        this.projected.copy(e.at).project(camera);
+        show = this.projected.z > -1 && this.projected.z < 1;
+        x = (this.projected.x * 0.5 + 0.5) * width;
+        y = (1 - (this.projected.y * 0.5 + 0.5)) * height;
+      }
+      if (show) {
+        const x0 = e.mark.anchor === 'start' ? x : e.mark.anchor === 'end' ? x - e.w : x - e.w / 2;
+        const box = { x0, x1: x0 + e.w, y0: y - e.h / 2, y1: y + e.h / 2 };
+        // On screen, and clear of the marks already placed. Earlier marks keep their place.
+        show = box.x1 > 0 && box.x0 < width && box.y1 > 0 && box.y0 < height && !taken.some((t) => box.x0 < t.x1 + 6 && box.x1 > t.x0 - 6 && box.y0 < t.y1 + 2 && box.y1 > t.y0 - 2);
+        if (show) taken.push(box);
+      }
+      if (!show) {
+        if (e.shown) {
+          e.shown = false;
+          e.el.style.opacity = '0';
+          e.el.style.pointerEvents = 'none';
+        }
+        continue;
+      }
+      if (!e.shown) {
+        e.shown = true;
+        e.el.style.opacity = '1';
+        e.el.style.pointerEvents = e.el instanceof HTMLButtonElement ? 'auto' : 'none';
+      }
+      const shift = e.mark.anchor === 'start' ? '0' : e.mark.anchor === 'end' ? '-100%' : '-50%';
+      e.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(${shift}, -50%)`;
+    }
+  }
+
+  dispose(): void {
+    this.lines.geometry.dispose();
+    this.material.dispose();
+  }
+}

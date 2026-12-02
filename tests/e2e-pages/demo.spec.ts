@@ -221,6 +221,7 @@ test('arrange by: the timeline is laid out in the page, with no server', async (
   await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
   await expect(page.locator('#arrange-note')).toContainText('each bar is a week');
+  await expect(page.locator('#marks button.mark-name')).toHaveCount(6);
   // The page reports a few live positions: in the timeline every one of them is flat.
   await expect
     .poll(async () => ((await canvas.getAttribute('data-sample')) ?? '').split(',').map(Number).filter((_, i) => i % 4 === 2).every((z) => Math.abs(z) < 1e-3), { timeout: 30_000 })
@@ -261,6 +262,8 @@ test('fits a phone screen', async ({ page }) => {
   // On a tall screen the shape is taller than it is wide.
   const [halfW, halfH] = (await page.locator(stage).getAttribute('data-extent'))!.split(',').map(Number) as [number, number];
   expect(halfH).toBeGreaterThan(halfW);
+  // Lane names are the way to pick a project on a phone, where the legend is hidden: all six are on screen.
+  await expect.poll(async () => page.locator('#marks button.mark-name').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBe(6);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
   await page.locator('#q').fill('satellite orbit');

@@ -15,6 +15,7 @@ import { Hud } from './hud.ts';
 import { setupIntro } from './intro.ts';
 import type { ToggleName } from './hud.ts';
 import { Labels } from './Labels.ts';
+import { Marks } from './Marks.ts';
 import { OrbitRig } from './OrbitRig.ts';
 import { setupTour } from './tour.ts';
 import { CARDS, parseHash } from './tour-logic.ts';
@@ -246,6 +247,7 @@ async function start(): Promise<void> {
     onClear: clearSearch,
     onProject: (index) => {
       cloud.focus = index ?? -1;
+      marks.setFocus(index);
       labelsStale = true;
     },
     onReveal: (fraction) => {
@@ -327,6 +329,10 @@ async function start(): Promise<void> {
   const labels = new Labels(document.getElementById('labels') as HTMLElement, manifest.clusters, corpus.cluster, (centre, radius) => {
     rig.focus(centre, Math.min(6, Math.max(0.7, radius * 2.4)));
   });
+  // Names and dates for the other arrangements. A name is a project: clicking it is the legend's click.
+  const marks = new Marks(document.getElementById('marks') as HTMLElement, (project) => hud.toggleProject(project));
+  scene.add(marks.group);
+  canvas.dataset.marks = '0';
   canvas.dataset.labels = '1';
   canvas.dataset.labelCount = String(labels.count);
   canvas.dataset.dustCount = String(cloud.dustCount);
@@ -587,6 +593,10 @@ async function start(): Promise<void> {
     }
     labels.visible = hud.view.toggles.labels && name === 'map';
     labelsStale = true;
+    // The new arrangement's own names and dates arrive as its particles do, not before them.
+    marks.set(next?.marks ?? [], next?.lines ?? new Float32Array(0), instant ? 0 : GLIDE * 0.75);
+    marks.setFocus(hud.focusedProject);
+    canvas.dataset.marks = String(marks.count);
     // Whatever was under the pointer is on its way somewhere else.
     hovered = -1;
     cloud.hover = -1;
@@ -655,6 +665,7 @@ async function start(): Promise<void> {
       seenReadbacks = cloud.readbacks;
     }
     labels.place(camera, viewW, viewH, rig.distance);
+    marks.place(camera, viewW, viewH, dt);
 
     if (composer) composer.render(dt);
     else renderer.render(scene, camera);
@@ -850,6 +861,7 @@ async function start(): Promise<void> {
     cancelAnimationFrame(raf);
     gestures?.stop();
     rig.dispose();
+    marks.dispose();
     trace.dispose();
     cloud.dispose();
     composer?.dispose();
