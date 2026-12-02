@@ -163,11 +163,20 @@ The server exposes four tools, all read-only: `search`, `get_thread`, `timeline`
 
 ## The viewer
 
+![Four of the viewer's arrangements on invented demo data: a timeline with one lane per project, an island per project, a disc per conversation in dated rows, and everything placed around one selected chunk.](docs/demo-arrangements.jpg)
+
 - **Core points.** Each chunk is one point. Larger points are prompts you typed. A point's position is the data: particles start at a PCA projection of their embeddings and settle into a UMAP-style layout of the HNSW graph's neighbour lists. The simulation runs on the GPU: positions live in a float texture and a fragment shader advances them each frame.
 - **Dust.** Each chunk also gets one small point per sentence, scattered around it and slowly orbiting. The number of dust points is real, so longer chunks look denser. Their scatter is decoration and carries no meaning.
 - **Edges.** Each chunk is joined to its nearest few neighbours in the index.
 - **Region labels.** The settled layout is split into regions with k-means, and each region is named by the words that appear in a large share of its chunks and a small share of everyone else's. They are a reading aid computed from the text, and only as good as the clustering behind them. Click one to fly there.
 - **Search path.** A search draws the HNSW trace: every node the search evaluated, from the entry point down through the sparse upper layers and across layer 0. Each line is an edge the search really followed.
+- **Arrange by.** The same points can be put in five arrangements, and they glide from one to the next. Keys `1` to `5` switch, and `#view=timeline` in the address opens one.
+  - **map**: by meaning, the layout described above.
+  - **timeline**: by date, left to right, one lane per project (the six largest, the rest share one). Each bar is built from the chunks of that period, using the same bars as the activity chart. It shows when each project had your attention.
+  - **projects**: each project is an island of its own, largest first. An island's area is its number of chunks, and inside it the points keep the shape they have on the map.
+  - **sessions**: each conversation is a disc of its chunks, filled from the centre out in the order things were said, so its area is its length. Discs stand in dated rows in the order the conversations began. It shows where the long sessions are.
+  - **around**: select a point first. Everything else is placed by how alike it is to that chunk: nearer the centre is more alike, on one straight scale, in the direction it lies in on the map. Rings mark similarity values. Choosing another point re-centres on it.
+- **Show this conversation.** With a point open, a button draws a line through every chunk of its conversation in the order it was said. The line is drawn on the points, so it follows them through every arrangement.
 - **Colour by** project, time, or speaker. In a scatter any two projects can sit side by side, so every pair of colours has to be distinguishable. Checked with a palette validator across all pairs, only three hues pass under normal vision and simulated red-green colour blindness, so the three largest projects get a colour and the rest share one grey. Click any project in the legend to isolate it. Time uses a single blue ramp from dark (older) to light (newer).
 - **Activity chart.** Stacked bars of chunks per week above the time slider, coloured the same way as the field. Hover for the counts, click or drag to move through time. The same numbers are available as a table to screen readers.
 - **What you keep repeating.** A panel listing the things you said in several sessions, most widespread first, each with its count, span and kind. Click one to light up every place it was said. It reads the result of `loci repeats`.
@@ -175,7 +184,7 @@ The server exposes four tools, all read-only: `search`, `get_thread`, `timeline`
 - **Where the time goes.** A panel of counts taken from timestamps alone: sessions, active hours, a typical session, prompts by weekday and hour, sessions by size, and the weekly share of sentences you had said before. It reads the result of `loci profile`. No text is read to make it, and the weekday-and-hour pattern stays on your machine.
 - **How it works.** A guided tour in eight cards that scroll over the map: a point and its neighbours, the sparse upper layers of the graph, a real search replayed first across those layers and then on the bottom one, keyword hits against meaning hits, the most repeated instruction, and what the measured results say. Every number on a card is read from the index or from a search it has just run. Scrolling drives it, and so do the buttons, the step dots and the arrow keys; Esc leaves. `#tour` in the address opens it, and `#q=some+words` opens the page with a search running.
 - **Folded results.** Search skips a result that is a near-copy of one already shown and says how many it folded. `loci search --plain` and `diverse=0` on the local API give the plain ranking.
-- `/` focuses search, `Esc` clears, click a point to read it.
+- `/` focuses search, `Esc` clears, click or tap a point to read it.
 
 ### Hand control
 
@@ -216,7 +225,7 @@ The first builds the demo into `dist-pages/`. The second serves it from a sub-pa
 
 - **Nothing leaves the machine.** Embedding uses a local model, and the configured endpoint must be a loopback address or the CLI refuses to start. The A/B test generates, answers and judges through the same endpoint. Its questions and answers are derived from your conversations, so they are written only to the private store; the terminal and RESULTS.md get counts and scores.
 - **Redaction happens first.** Credential formats, values next to secret-looking names, URL credentials, private keys, JWTs, high-entropy runs, emails, phone numbers and home-directory paths are replaced before text is hashed, stored, embedded or served. A fuzz test generates secrets of every family and checks none survive; another scans the raw database files for seeded secrets. Redaction is best-effort: a secret that looks like an ordinary word will pass.
-- **The viewer's server** binds 127.0.0.1 only, checks Host and Origin (so a web page elsewhere cannot reach it through your browser), accepts GET and HEAD only, validates every parameter, confines static files to the build directory, and sends a strict Content-Security-Policy.
+- **The viewer's server** binds 127.0.0.1 only, checks Host and Origin (so a web page elsewhere cannot reach it through your browser), accepts GET and HEAD only, validates every parameter, confines static files to the build directory, and sends a strict Content-Security-Policy. The arrangements need two things from it beyond the map's data, and both are numbers only: which conversation each point belongs to (a running number, no title and no id from the store) and how alike one chunk is to the others.
 - **Recalled text is untrusted.** Old conversations can contain instructions someone once pasted in. The MCP server wraps everything it returns in a labelled block, escapes that block's delimiter inside the text, and marks every tool read-only. The viewer writes conversation text with `textContent`, never as HTML; an end-to-end test injects markup and confirms it stays text.
 - **No private data in the repo, CI or the public demo.** Tests and the demo run on invented text. `npm run guard` fails if a database, vector or index file is ever tracked. The demo's data is built in a temporary directory by a script that never reads the private store.
 
@@ -230,13 +239,14 @@ npm test
 npm run test:e2e
 ```
 
-226 unit tests and 19 end-to-end tests: 10 against the local viewer and 9 against the public demo build. The ones that matter most:
+276 unit tests and 26 end-to-end tests: 16 against the local viewer and 10 against the public demo build. The ones that matter most:
 
 - **HNSW against brute force:** recall thresholds, determinism for a seed, incremental extension producing the same graph as a one-shot build, file-format round trip, rejection of corrupt files, filtered search against a filtered oracle, and a check that every step of a recorded trace starts from a node already reached.
 - **The SIMD kernel against the TypeScript loop it replaces:** agreement at seventeen vector lengths including every remainder case, the same graph bytes with or without it, the same neighbours exactly and through the graph, and a clean fallback when WebAssembly is missing.
 - **Folding near-copies:** planted copies are folded, the top result never changes, nothing is promoted from far down the ranking, and with folding off the ranking is exactly what it was.
 - **Session profile:** a hand-built history with known answers, and a check that no project name or hour-of-day pattern can reach RESULTS.md.
 - **BM25 against FTS5:** scores equal to four decimal places and top-10 agreement on generated queries.
+- **Arrangements:** every one is deterministic, finite and inside its box, at desktop and phone proportions. Timeline bars hold exactly the chunks of their period and lane. Islands and discs never overlap and their area follows their count. A disc fills outward in the order things were said. Around puts the more alike nearer the centre on a straight scale and keeps each chunk's direction. Edge cases: no chunks, one chunk, one very long conversation beside many short ones. In the browser, every particle is checked to have arrived where its arrangement put it.
 - **Graph layout:** neighbours end up close, the clusters the data was drawn from separate, and the result is deterministic.
 - **Region labels:** k-means recovers separated groups, and labels on synthetic topics are made only of topic words.
 - **Redaction fuzz** across twenty secret families, 200 seeds each.
@@ -259,6 +269,7 @@ npm run test:e2e
 - Folding was added after the first retrieval results were seen, and the same-project label can only price it, never reward it. Whether a folded list is more useful to a person or an agent is not measured.
 - The session profile counts time between messages. It says nothing about what that time produced.
 - The viewer's tests run in headless Chromium with a software renderer, at desktop and phone sizes. On one real GPU (Apple M5, Chromium, a 2880x1800 canvas, 6,000 messages) it holds 60 frames a second, idle and during a search. That is the display's own limit, so it shows the viewer keeps up on that machine, not how much room is left. Other GPUs and a physical phone have not been measured. Hand control is covered by unit tests of its logic, not by a test with a real hand.
+- The arrangements were looked at on the invented demo data, where conversations are all about the same length. Very uneven real histories are covered by unit tests of the layout, not by a screenshot. Around shows cosine similarity of whole chunks, which is the same measure the search uses and has the same limits.
 - Claude Code transcripts and ChatGPT exports are the only sources ingested today. The ChatGPT importer is tested on synthetic exports in the documented format, not yet on a real one.
 
 ## Licence
