@@ -206,6 +206,15 @@ test('project filter and timeline work without a server', async ({ page }) => {
   const metas = await page.locator('#results-list .hit-meta').allTextContents();
   expect(metas.every((m) => m.includes(name))).toBe(true);
 
+  // A result's whole conversation can be drawn as a path, from the static session file.
+  await page.locator('#results-list li button').first().click();
+  await expect(page.locator('#detail-thread')).toHaveText(/^show this conversation · \d+ chunks$/);
+  await page.locator('#detail-thread').click();
+  await expect(page.locator(stage)).not.toHaveAttribute('data-thread', '0');
+  await expect(page.locator('#detail-thread')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#detail-close').click();
+  await expect(page.locator(stage)).toHaveAttribute('data-thread', '0');
+
   // Scrubbing back in time hides the newer points.
   await page.locator('#scrub').fill('250');
   await expect.poll(async () => Number(await page.locator(stage).getAttribute('data-reveal'))).toBeLessThan(0.3);

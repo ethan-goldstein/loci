@@ -376,6 +376,58 @@ test('arrange by: each conversation becomes a disc, in the order they began', as
   expect(errors).toEqual([]);
 });
 
+test('show this conversation: a path through one conversation, in any arrangement', async ({ page }) => {
+  test.slow();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const canvas = page.locator(stage);
+  const button = page.locator('#detail-thread');
+  await expect(canvas).toHaveAttribute('data-thread', '0');
+
+  await page.locator('#q').fill('sourdough starter');
+  await page.locator('#q').press('Enter');
+  await expect(page.locator('#results-list li')).toHaveCount(12);
+  await page.locator('#results-list li button').first().click();
+  await expect(page.locator('#detail')).toBeVisible();
+  // The button says how long the conversation is, and nothing else about it.
+  await expect(button).toBeVisible();
+  await expect(button).toHaveText(/^show this conversation · \d+ chunks$/);
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+  const chunks = Number(((await button.textContent()) ?? '').match(/(\d+) chunks/)![1]);
+  expect(chunks).toBeGreaterThan(1);
+
+  await button.click();
+  await expect(canvas).toHaveAttribute('data-thread', String(chunks));
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await expect(button).toHaveText('hide this conversation');
+  // The path is drawn on the particles themselves, so it comes along to another arrangement.
+  await page.locator(tab('sessions')).click();
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(canvas).toHaveAttribute('data-thread', String(chunks));
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+
+  // Pressing it again takes the path away; a new search does too.
+  await button.click();
+  await expect(canvas).toHaveAttribute('data-thread', '0');
+  await expect(button).toHaveText(/^show this conversation/);
+  await button.click();
+  await expect(canvas).toHaveAttribute('data-thread', String(chunks));
+  await page.locator('#q').fill('satellite orbit');
+  await page.locator('#q').press('Enter');
+  await expect(page.locator('#results-list li')).toHaveCount(12);
+  await expect(canvas).toHaveAttribute('data-thread', '0');
+  await expect(button).toHaveAttribute('aria-pressed', 'false');
+
+  // Closing the panel takes it away as well.
+  await button.click();
+  await expect(canvas).not.toHaveAttribute('data-thread', '0');
+  await page.locator('#detail-close').click();
+  await expect(canvas).toHaveAttribute('data-thread', '0');
+  await expect(page.locator('#detail')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test('the activity chart shows weekly counts, a tooltip and moves the time slider', async ({ page }) => {
   await ready(page);
   const chart = page.locator('#activity');

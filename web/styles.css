@@ -596,6 +596,11 @@ button.mark-name[aria-pressed='true'] {
   font-weight: 600;
 }
 
+.detail-thread {
+  display: block;
+  margin: 0 0 10px;
+}
+
 .detail pre {
   margin: 0;
   white-space: pre-wrap;

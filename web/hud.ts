@@ -18,6 +18,8 @@ export interface HudHandlers {
   onPlay: () => void;
   onSelect: (particle: number) => void;
   onCloseDetail: () => void;
+  /** The button that draws, or takes away, the path through the selected chunk's conversation. */
+  onThread: () => void;
   onColorMode: (mode: ColorMode) => void;
   onToggle: (name: ToggleName, on: boolean) => void;
   /** The repeats panel was opened (true) or closed (false). */
@@ -88,6 +90,8 @@ export class Hud {
   private readonly resultsList = el<HTMLOListElement>('results-list');
   private readonly resultsStats = el<HTMLElement>('results-stats');
   private readonly detail = el<HTMLElement>('detail');
+  private readonly threadButton = el<HTMLButtonElement>('detail-thread');
+  private threadChunks = 0;
   private readonly tooltip = el<HTMLElement>('tooltip');
   private readonly scrub = el<HTMLInputElement>('scrub');
   private readonly scrubDate = el<HTMLOutputElement>('scrub-date');
@@ -152,6 +156,7 @@ export class Hud {
       handlers.onClear();
     });
     el('detail-close').addEventListener('click', () => handlers.onCloseDetail());
+    this.threadButton.addEventListener('click', () => handlers.onThread());
     el('open-repeats').addEventListener('click', () => handlers.onRepeats(el('repeats').hidden));
     el('repeats-close').addEventListener('click', () => handlers.onRepeats(false));
     el('open-profile').addEventListener('click', () => handlers.onProfile(el('profile').hidden));
@@ -387,8 +392,13 @@ export class Hud {
     this.resultsList.replaceChildren();
   }
 
-  showDetail(c: ChunkResponse): void {
+  /** `thread` is how many chunks the conversation this one belongs to has. */
+  showDetail(c: ChunkResponse, thread: number): void {
     this.detail.hidden = false;
+    this.threadChunks = thread;
+    // A conversation of one chunk has no path to draw.
+    this.threadButton.hidden = thread < 2;
+    this.setThread(false);
     el('detail-meta').textContent = `${c.project} · ${day(c.date)} · ${c.role} · chunk ${c.chunkId} · index layer ${c.level}`;
     el('detail-session').textContent = c.session ?? 'untitled session';
     el('detail-text').textContent = c.text;
@@ -407,6 +417,12 @@ export class Hud {
 
   hideDetail(): void {
     this.detail.hidden = true;
+  }
+
+  /** Says whether the selected chunk's conversation is drawn as a path. Shows a count, never a title. */
+  setThread(shown: boolean): void {
+    this.threadButton.setAttribute('aria-pressed', String(shown));
+    this.threadButton.textContent = shown ? 'hide this conversation' : `show this conversation · ${this.threadChunks.toLocaleString('en-US')} chunks`;
   }
 
   showTooltip(x: number, y: number, text: string): void {

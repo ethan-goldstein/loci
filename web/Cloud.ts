@@ -282,6 +282,7 @@ export class Cloud {
   private flat = 0;
   private flatFrom = 0;
   private flatTo = 0;
+  private selectedParticle = -1;
   /** 0 in the map, 1 in any other arrangement, in between during a glide. */
   private apart = 0;
   private apartFrom = 0;
@@ -697,7 +698,13 @@ export class Cloud {
     this.pointMaterial.uniforms.uHover!.value = particle < 0 ? -1 : this.rankOf(particle);
   }
 
+  /** The particle that is selected, or -1. */
+  get selected(): number {
+    return this.selectedParticle;
+  }
+
   set selected(particle: number) {
+    this.selectedParticle = particle < 0 ? -1 : particle;
     this.pointMaterial.uniforms.uSelected!.value = particle < 0 ? -1 : this.rankOf(particle);
   }
 

@@ -7,7 +7,7 @@ import { Activity } from './Activity.ts';
 import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
 import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search } from './api.ts';
-import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse } from './api.ts';
+import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse, TraceStep } from './api.ts';
 import { ARRANGE, arrangeNote, arrangeProjects, arrangeSessions, arrangeTimeline } from './arrange.ts';
 import type { ArrangeInput, ArrangeName, Arrangement } from './arrange.ts';
 import { Cloud } from './Cloud.ts';
@@ -152,13 +152,75 @@ async function start(): Promise<void> {
   };
   const describe = (p: number) => `${manifest.projects[meta[p * 3 + 1]!]?.name ?? '?'} · ${new Date(meta[p * 3]! * 1000).toISOString().slice(0, 10)} · ${meta[p * 3 + 2] === 0 ? 'you' : 'assistant'}`;
 
+  // --- one conversation, drawn as a path through its chunks --------------------------------------
+  /** The conversation whose path is on screen, or -1. */
+  let thread = -1;
+  /** The particles of each conversation, in the order things were said. Built when first asked for. */
+  let threads: Map<number, number[]> | null = null;
+  const chunksOf = (session: number): number[] => {
+    if (!threads) {
+      threads = new Map();
+      for (let i = 0; i < manifest.n; i++) {
+        const list = threads.get(corpus.session[i]!);
+        if (list) list.push(i);
+        else threads.set(corpus.session[i]!, [i]);
+      }
+    }
+    return threads.get(session) ?? [];
+  };
+  /** Something else took over the glow and the path: the conversation is no longer what is drawn. */
+  const forgetThread = () => {
+    if (thread < 0) return;
+    thread = -1;
+    canvas.dataset.thread = '0';
+    hud.setThread(false);
+  };
+  const hideThread = () => {
+    if (thread < 0) return;
+    forgetThread();
+    trace.clear();
+    // Search answers, if there are any, get their glow back; the search's own path does not return.
+    cloud.setGlow(
+      [...hitSet].map((h) => [h, 1] as [number, number]),
+      hitSet.size > 0,
+    );
+  };
+  const showThread = (particle: number) => {
+    const session = corpus.session[particle]!;
+    const chunks = chunksOf(session);
+    // One line from each chunk to the next thing said. It uses the search path's drawing, so it
+    // follows the particles through every arrangement.
+    const steps: TraceStep[] = chunks.slice(1).map((p, i) => [0, p, chunks[i]!, 1]);
+    cloud.setGlow(
+      chunks.map((p) => [p, p === particle ? 1 : 0.6] as [number, number]),
+      true,
+    );
+    trace.play(steps, [], reducedMotion);
+    thread = session;
+    canvas.dataset.thread = String(chunks.length);
+    hud.setThread(true);
+    if (reveal < 1) setReveal(1); // the conversation may run past the scrubber position
+    if (arrange === 'map' && chunks.length > 1) {
+      const centre = new THREE.Vector3();
+      for (const p of chunks) centre.add(where(p));
+      centre.multiplyScalar(1 / chunks.length);
+      let spread = 0;
+      for (const p of chunks) spread = Math.max(spread, where(p).distanceTo(centre));
+      rig.focus(centre, Math.min(8, Math.max(1.4, spread * 2.6 + 0.8)));
+    }
+  };
+
   const select = async (particle: number) => {
     cloud.selected = particle;
     rig.focus(where(particle), Math.min(rig.distance, 1.4));
     chunkAbort?.abort();
     chunkAbort = new AbortController();
+    // A path stays while the selection moves along it, and goes when the selection leaves it.
+    const same = thread >= 0 && corpus.session[particle] === thread;
+    if (!same) hideThread();
     try {
-      hud.showDetail(await chunk(particle, chunkAbort.signal));
+      hud.showDetail(await chunk(particle, chunkAbort.signal), chunksOf(corpus.session[particle]!).length);
+      if (thread >= 0 && corpus.session[particle] === thread) hud.setThread(true);
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) hud.hideDetail();
     }
@@ -169,6 +231,7 @@ async function start(): Promise<void> {
     hitSet = new Set();
     cloud.setGlow([], false);
     trace.clear();
+    forgetThread();
     hud.clearResults();
     canvas.dataset.hits = '0';
   };
@@ -186,6 +249,7 @@ async function start(): Promise<void> {
       for (const h of hits) glow.push([h, 1]);
       cloud.setGlow(glow, true);
       trace.play(res.trace, hits, reducedMotion);
+      forgetThread();
       hud.setResults(res, trace.visited, trace.layers);
       canvas.dataset.hits = String(hits.length);
       canvas.dataset.traceSteps = String(res.trace.length);
@@ -262,12 +326,18 @@ async function start(): Promise<void> {
     },
     onSelect: (particle) => void select(particle),
     onCloseDetail: () => {
+      hideThread();
       cloud.selected = -1;
       hud.hideDetail();
+    },
+    onThread: () => {
+      if (thread >= 0) hideThread();
+      else if (cloud.selected >= 0) showThread(cloud.selected);
     },
     onRepeats: (open) => {
       if (!open) {
         hud.hideRepeats();
+        hideThread();
         cloud.setGlow([], false);
         canvas.dataset.repeat = '0';
         return;
@@ -304,6 +374,7 @@ async function start(): Promise<void> {
     onRepeat: (item) => {
       // Light up every chunk where this was said, and frame them.
       trace.clear();
+      forgetThread();
       hitSet = new Set(item.particles);
       cloud.setGlow(item.particles.map((p) => [p, 1] as [number, number]), true);
       canvas.dataset.repeat = String(item.particles.length);
@@ -613,6 +684,7 @@ async function start(): Promise<void> {
   };
   hud.setArrangeNote(arrangeNote('map', arrangeInput));
   canvas.dataset.arrange = 'map';
+  canvas.dataset.thread = '0';
 
   // Debug hook for tuning and tests, only with ?debug in the URL. Exposes rendering internals,
   // never conversation text.
