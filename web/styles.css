@@ -257,6 +257,10 @@ body {
   text-align: center;
 }
 
+#arrange-modes button[aria-disabled='true'] {
+  opacity: 0.45;
+}
+
 .arrange-note {
   min-height: 30px;
   margin: 7px 0 0;

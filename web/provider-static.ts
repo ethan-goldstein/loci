@@ -3,7 +3,7 @@ import { Hnsw } from '../src/index/hnsw.ts';
 import { hashEmbedder } from '../src/prove/hash-embed.ts';
 import { DIVERSIFY_DEFAULT, searchCore } from '../src/search/core.ts';
 import type { CorpusView } from '../src/search/core.ts';
-import { clip, shapeChunk, shapeSearch } from '../src/serve/shape.ts';
+import { clip, shapeChunk, similarities, shapeSearch } from '../src/serve/shape.ts';
 import type { Describe } from '../src/serve/shape.ts';
 import type { ChunkResponse, Corpus, Manifest, Mode, ProfileView, RepeatsView, SearchResponse } from './api.ts';
 
@@ -154,6 +154,12 @@ export async function chunk(particle: number): Promise<ChunkResponse> {
   const { view, file, describe } = await engine();
   if (!Number.isInteger(particle) || particle < 0 || particle >= view.n) throw new Error('No such point');
   return shapeChunk(file.nodeAt[particle]!, view.hnsw, describe);
+}
+
+export async function similar(particle: number): Promise<Float32Array> {
+  const { view, file } = await engine();
+  if (!Number.isInteger(particle) || particle < 0 || particle >= view.n) throw new Error('No such point');
+  return similarities(view.vectors, view.dim, view.n, file.nodeAt[particle]!, file.nodeAt);
 }
 
 export async function profile(): Promise<ProfileView> {

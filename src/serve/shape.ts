@@ -1,3 +1,4 @@
+import { dot } from '../index/hnsw.ts';
 import type { Hnsw } from '../index/hnsw.ts';
 import type { SearchResult } from '../search/core.ts';
 
@@ -40,6 +41,16 @@ export function shapeSearch(res: SearchResult, describe: Describe, rankOf: Array
     // Trace in particle indices: [layer, particle, parent particle or -1, similarity].
     trace: (res.trace ?? []).map(([layer, node, parent, sim]): [number, number, number, number] => [layer, rankOf[node]!, parent < 0 ? -1 : rankOf[parent]!, Number(sim.toFixed(4))]),
   };
+}
+
+/**
+ * How alike one chunk is to every chunk: n numbers in particle order, 1 for the chunk itself.
+ * A plain pass over the vectors, so it is exact, and quick enough to do on a click.
+ */
+export function similarities(vectors: Float32Array, dim: number, n: number, node: number, nodeAt: ArrayLike<number>): Float32Array {
+  const out = new Float32Array(n);
+  for (let r = 0; r < n; r++) out[r] = dot(vectors, node * dim, vectors, nodeAt[r]! * dim, dim);
+  return out;
 }
 
 export function shapeChunk(node: number, hnsw: Hnsw, describe: Describe) {

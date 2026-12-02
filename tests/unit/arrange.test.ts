@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeNote, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
+import { AROUND, ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeAround, aroundScale, arrangeNote, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
 import type { ArrangeInput, Arrangement } from '../../web/arrange.ts';
 
 const DAY = 24 * 3600;
@@ -69,6 +69,9 @@ describe('the names of the arrangements', () => {
       expect(isArrange(name)).toBe(true);
       expect(isSavedArrange(name)).toBe(true);
     }
+    // Around needs a selected point, so it is a real arrangement but never a remembered one.
+    expect(isArrange('around')).toBe(true);
+    expect(isSavedArrange('around')).toBe(false);
     for (const bad of ['', 'Map', 'constructor', '__proto__', 'toString', null, undefined, 3, {}]) {
       expect(isArrange(bad)).toBe(false);
       expect(isSavedArrange(bad)).toBe(false);
@@ -632,8 +635,104 @@ describe('the sessions arrangement', () => {
   });
 });
 
+describe('the around arrangement', () => {
+  const input = mapped(history(4000, 120, 6));
+  const focus = 1234;
+  // Likeness falls with distance on the invented map, with some noise, and a few chunks are very unlike.
+  const rand = rng(21);
+  const sims = Float32Array.from({ length: input.n }, (_, i) => {
+    if (i === focus) return 1;
+    const d = Math.hypot(input.home![i * 3]! - input.home![focus * 3]!, input.home![i * 3 + 1]! - input.home![focus * 3 + 1]!);
+    return Math.max(-0.2, 0.9 - 0.12 * d + (rand() - 0.5) * 0.1);
+  });
+  const around = { focus, sims };
+  const a = arrangeAround(input, 1.6, around);
+  const radius = (i: number) => Math.hypot(point(a, i)[0], point(a, i)[1]);
+
+  it('is flat, finite, round, the same every time, and puts the chosen chunk in the middle', () => {
+    expectInsideBox(a, input.n);
+    expect(a.box.halfW).toBe(a.box.halfH);
+    expect(arrangeAround(input, 0.6, around).box).toEqual(a.box);
+    expect(arrangeAround(input, 1.6, around).targets).toEqual(a.targets);
+    expect(point(a, focus)).toEqual([0, 0, 0]);
+    for (let i = 0; i < input.n; i++) expect(point(a, i)[2]).toBe(0);
+    expect(a.faceOn).toBe(true);
+    expect(a.pitch).toBeGreaterThan(0);
+  });
+
+  it('puts the more alike nearer the centre, on one straight scale', () => {
+    const scale = aroundScale(input.n, around);
+    const order = Array.from({ length: input.n }, (_, i) => i).filter((i) => i !== focus).sort((x, y) => sims[y]! - sims[x]!);
+    for (let k = 1; k < order.length; k++) expect(radius(order[k]!)).toBeGreaterThanOrEqual(radius(order[k - 1]!) - 1e-6);
+    // The nearest sits at the inner edge, clear of the centre; the least alike fiftieth share the rim.
+    expect(radius(order[0]!)).toBeCloseTo(AROUND.inner, 5);
+    expect(scale.near).toBeCloseTo(sims[order[0]!]!, 6);
+    const onRim = order.filter((i) => radius(i) > AROUND.rim - 1e-6).length;
+    expect(onRim).toBeGreaterThan(order.length * 0.015);
+    expect(onRim).toBeLessThan(order.length * 0.03);
+    for (const i of order) expect(radius(i)).toBeLessThanOrEqual(AROUND.rim + 1e-6);
+    // Straight: halfway in similarity is halfway out.
+    const mid = (scale.near + scale.far) / 2;
+    expect(scale.radius(mid)).toBeCloseTo((AROUND.inner + AROUND.rim) / 2, 6);
+  });
+
+  it('keeps each chunk in the direction it lies in on the map', () => {
+    for (let i = 0; i < input.n; i += 13) {
+      if (i === focus) continue;
+      const hx = input.home![i * 3]! - input.home![focus * 3]!;
+      const hy = input.home![i * 3 + 1]! - input.home![focus * 3 + 1]!;
+      const [x, y] = point(a, i);
+      expect(x * hy - y * hx).toBeCloseTo(0, 4);
+      expect(x * hx + y * hy).toBeGreaterThan(0);
+    }
+  });
+
+  it('rings round similarity values, highest innermost, and labels the rim', () => {
+    expect(ringLevels(0.83, 0.05)).toEqual([0.8, 0.6, 0.4, 0.2]);
+    expect(ringLevels(0.42, 0.31)).toEqual([0.4, 0.35]);
+    expect(ringLevels(0.42, 0.33)).toEqual([0.4, 0.38, 0.36, 0.34]);
+    expect(ringLevels(0.5, 0.5)).toEqual([]);
+    expect(ringLevels(0.2, 0.9)).toEqual([]);
+    const scale = aroundScale(input.n, around);
+    const levels = ringLevels(scale.near, scale.far);
+    expect(levels.length).toBeGreaterThan(1);
+    expect(a.marks).toHaveLength(levels.length + 1);
+    expect(a.lines.length).toBe((levels.length + 1) * 96 * 6);
+    let last = 0;
+    for (const [k, level] of levels.entries()) {
+      const m = a.marks[k]!;
+      expect(m.text).toBe(level.toFixed(2));
+      expect(m.kind).toBe('tick');
+      expect(m.at[0]).toBe(0);
+      expect(m.at[1]).toBeCloseTo(scale.radius(level), 6);
+      expect(m.at[1]).toBeGreaterThan(last);
+      last = m.at[1];
+    }
+    expect(a.marks.at(-1)!.text).toBe(`${scale.far.toFixed(2)} or less`);
+    expect(a.marks.at(-1)!.at[1]).toBeCloseTo(AROUND.rim, 6);
+  });
+
+  it('handles one chunk, no map, broken numbers and everything equally alike', () => {
+    const one = arrangeAround({ ...history(1, 1, 1), home: new Float32Array(3) }, 1.6, { focus: 0, sims: Float32Array.of(1) });
+    expectInsideBox(one, 1);
+    expect(one.marks).toHaveLength(0);
+    // No map: nothing to take a direction from, so chunks are fanned out, not stacked on one line.
+    const bare = arrangeAround(history(200, 30, 2), 1.6, { focus: 3, sims: Float32Array.from({ length: 200 }, (_, i) => 1 - i / 400) });
+    expectInsideBox(bare, 200);
+    expect(new Set(Array.from({ length: 200 }, (_, i) => Math.atan2(point(bare, i)[1], point(bare, i)[0]).toFixed(2))).size).toBeGreaterThan(100);
+    // A number that is not a number counts as not alike at all.
+    const broken = arrangeAround(input, 1.6, { focus, sims: Float32Array.from(sims, (v, i) => (i % 50 === 0 && i !== focus ? NaN : v)) });
+    expectInsideBox(broken, input.n);
+    // Everything equally alike: no scale to draw, and still a finite picture.
+    const same = arrangeAround(input, 1.6, { focus, sims: new Float32Array(input.n).fill(0.5) });
+    expectInsideBox(same, input.n);
+    expect(same.marks.map((m) => m.text)).toEqual(['0.50 or less']);
+  });
+});
+
 describe('the line under the tabs', () => {
   it('says what each arrangement shows, with the real bar width', () => {
+    expect(arrangeNote('around', history(10, 30, 2))).toContain('more alike');
     expect(arrangeNote('sessions', talked(history(600, 30, 2), 20))).toMatch(/one disc per conversation.*\d+ conversations, the longest \d+ chunks/);
     expect(arrangeNote('sessions', history(10, 30, 2))).toContain('1 conversation,');
     expect(arrangeNote('projects', history(10, 30, 2))).toContain('island');

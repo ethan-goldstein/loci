@@ -8,6 +8,7 @@ import { buildDemoStore, hashEmbedder } from '../../src/prove/demo.ts';
 import { clusteredVectors, SYNTH_TOPICS } from '../../src/prove/synth.ts';
 import { buildViewerData } from '../../src/serve/export.ts';
 import { labelClusters, sentenceCount } from '../../src/serve/labels.ts';
+import { similarities } from '../../src/serve/shape.ts';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loci-labels-test-'));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -110,6 +111,20 @@ describe('viewer data', () => {
       expect(pkOf.get(data.session[r]!)).toBe(pk);
     }
     expect(new Set(pkOf.values()).size).toBe(next);
+
+    // How alike one chunk is to every chunk: particle order, itself 1, the same numbers as a plain
+    // dot product and as the index's own neighbour list.
+    const focus = 41;
+    const node = data.nodeAt[focus]!;
+    const sims = similarities(engine.vectors, engine.dim, n, node, data.nodeAt);
+    expect(sims).toHaveLength(n);
+    expect(sims[focus]).toBeCloseTo(1, 4);
+    for (const r of [0, 1, 500, n - 1]) {
+      let plain = 0;
+      for (let d = 0; d < engine.dim; d++) plain += engine.vectors[node * engine.dim + d]! * engine.vectors[data.nodeAt[r]! * engine.dim + d]!;
+      expect(sims[r]).toBeCloseTo(plain, 5);
+    }
+    for (const nb of engine.hnsw.neighbours(node)) expect(sims[data.rankOf[nb.id]!]).toBeCloseTo(nb.sim, 4);
 
     // Each demo topic has its own vocabulary. Every label word must be a topic word, and most
     // regions should be named from a single topic (a region that straddles two topics is

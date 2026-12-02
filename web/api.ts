@@ -201,6 +201,12 @@ export async function chunk(particle: number, signal?: AbortSignal): Promise<Chu
   return getJson<ChunkResponse>(`/api/chunk?particle=${particle}`, signal);
 }
 
+/** How alike one chunk is to every chunk, in particle order (1 for the chunk itself). */
+export async function similar(particle: number, signal?: AbortSignal): Promise<Float32Array> {
+  if (provider) return (await provider).similar(particle);
+  return new Float32Array(await (await request(`/api/similar?particle=${particle}`, signal)).arrayBuffer());
+}
+
 export interface RepeatItem {
   text: string;
   kind: 'instruction' | 'task' | 'question' | 'statement';

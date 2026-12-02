@@ -184,6 +184,11 @@ export class Hud {
     }
   }
 
+  /** The "around" tab needs a selected point. Until there is one it is shown as unavailable. */
+  setAroundEnabled(on: boolean): void {
+    for (const b of this.arrangeButtons) if (b.dataset.arrange === 'around') b.setAttribute('aria-disabled', String(!on));
+  }
+
   /** The line under the tabs: what the current arrangement shows. */
   setArrangeNote(text: string): void {
     el('arrange-note').textContent = text;

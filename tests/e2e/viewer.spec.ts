@@ -376,6 +376,87 @@ test('arrange by: each conversation becomes a disc, in the order they began', as
   expect(errors).toEqual([]);
 });
 
+test('arrange by: around the selected point, by how alike everything is', async ({ page }) => {
+  test.slow(); // two glides and three page loads on a software renderer
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const canvas = page.locator(stage);
+  const aroundTab = page.locator(tab('around'));
+
+  // With nothing selected there is nothing to be around: the tab says so and nothing moves.
+  await expect(aroundTab).toHaveAttribute('aria-disabled', 'true');
+  // It can still be pressed, which is how a person finds out what it needs. (The test runner will
+  // not press a control marked unavailable unless told to.)
+  await aroundTab.click({ force: true });
+  await expect(page.locator('#arrange-note')).toContainText('select a point first');
+  await page.keyboard.press('5');
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+
+  await page.locator('#q').fill('sourdough starter');
+  await page.locator('#q').press('Enter');
+  await expect(page.locator('#results-list li')).toHaveCount(12);
+  await page.locator('#results-list li button').first().click();
+  await expect(page.locator('#detail')).toBeVisible();
+  await expect(aroundTab).toHaveAttribute('aria-disabled', 'false');
+  const chosen = Number(await canvas.getAttribute('data-selected'));
+  expect(chosen).toBeGreaterThanOrEqual(0);
+
+  await aroundTab.click();
+  await expect(canvas).toHaveAttribute('data-arrange', 'around');
+  await expect(canvas).toHaveAttribute('data-around', String(chosen));
+  await expect(aroundTab).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#arrange-note')).toContainText('more alike');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+
+  // The chosen chunk is in the middle, everything is flat and inside the rim, and the chunks the
+  // server calls most alike are nearer the middle than most. Numbers only.
+  const seen = await page.evaluate(async (focus) => {
+    const { cloud } = (window as unknown as { __loci: { cloud: { n: number; positions: Float32Array } } }).__loci;
+    const sims = new Float32Array(await (await fetch(`/api/similar?particle=${focus}`)).arrayBuffer());
+    const p = cloud.positions;
+    const r = Array.from({ length: cloud.n }, (_, i) => Math.hypot(p[i * 4]!, p[i * 4 + 1]!));
+    let maxZ = 0;
+    for (let i = 0; i < cloud.n; i++) maxZ = Math.max(maxZ, Math.abs(p[i * 4 + 2]!));
+    const alike = Array.from({ length: cloud.n }, (_, i) => i)
+      .filter((i) => i !== focus)
+      .sort((a, b) => sims[b]! - sims[a]!)
+      .slice(0, 20);
+    const sorted = [...r].sort((a, b) => a - b);
+    return { length: sims.length, centre: r[focus]!, maxZ, rim: sorted.at(-1)!, median: sorted[Math.floor(sorted.length / 2)]!, alike: Math.max(...alike.map((i) => r[i]!)) };
+  }, chosen);
+  expect(seen.length).toBe(6000);
+  expect(seen.centre).toBeLessThan(1e-3);
+  expect(seen.maxZ).toBeLessThan(1e-3);
+  expect(seen.rim).toBeLessThanOrEqual(1.5 + 1e-3);
+  expect(seen.alike).toBeLessThan(seen.median);
+
+  // Rings carry similarity values, and the rim says what it stands for.
+  const ticks = page.locator('#marks .mark-tick');
+  expect(await ticks.count()).toBeGreaterThan(1);
+  await expect(ticks.first()).toHaveText(/^\d\.\d\d$/);
+  await expect(ticks.last()).toHaveText(/^-?\d\.\d\d or less$/);
+  await expect(page.locator('#marks button')).toHaveCount(0);
+
+  // Choosing one of its neighbours re-centres on that one.
+  await page.locator('#detail-neighbours li button').first().click();
+  await expect.poll(async () => canvas.getAttribute('data-around'), { timeout: 20_000 }).not.toBe(String(chosen));
+  // The page writes the selection once per frame, so give it a frame.
+  await expect(canvas).toHaveAttribute('data-selected', (await canvas.getAttribute('data-around'))!);
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+
+  // It needs a selection, so it is not remembered and the address cannot ask for it.
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await page.goto('/?debug#view=around');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(page.locator(tab('around'))).toHaveAttribute('aria-disabled', 'true');
+  expect(errors).toEqual([]);
+});
+
 test('show this conversation: a path through one conversation, in any arrangement', async ({ page }) => {
   test.slow();
   const errors: string[] = [];

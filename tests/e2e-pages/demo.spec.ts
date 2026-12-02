@@ -248,6 +248,17 @@ test('arrange by: every arrangement is laid out in the page, with no server', as
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
   await expect(page.locator('#arrange-note')).toContainText('conversations');
   await expect(page.locator('#marks .mark-tick').first()).toHaveText(/^Jan \d+, 2026$/);
+  // Around a chosen point: likeness is worked out in the page, from the vectors it already has.
+  await page.locator('#q').fill('satellite orbit');
+  await page.locator('#q').press('Enter');
+  await expect(page.locator('#results-list li')).toHaveCount(12);
+  await page.locator('#results-list li button').first().click();
+  await expect(page.locator('#detail')).toBeVisible();
+  await page.locator('#arrange-modes button[data-arrange="around"]').click();
+  await expect(canvas).toHaveAttribute('data-arrange', 'around');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#marks .mark-tick').last()).toHaveText(/or less$/);
+  await page.keyboard.press('Escape');
   await page.keyboard.press('1');
   await expect(canvas).toHaveAttribute('data-arrange', 'map');
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });

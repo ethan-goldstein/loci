@@ -155,6 +155,24 @@ describe('a running server follows its store', () => {
     expect((await get('/api/nope')).headers.get(STORE_HEADER)).toBeNull();
   });
 
+  it('says how alike one chunk is to every chunk, as numbers only', async () => {
+    await start();
+    const first = await manifest();
+    const res = await get('/api/similar?particle=7');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('application/octet-stream');
+    expect(res.headers.get(STORE_HEADER)).toBe(first!.version);
+    const sims = new Float32Array(await res.arrayBuffer());
+    expect(sims).toHaveLength(300);
+    expect(sims[7]).toBeCloseTo(1, 4);
+    for (const v of sims) expect(v).toBeLessThanOrEqual(1 + 1e-4);
+    expect(Math.max(...Array.from(sims).filter((_, i) => i !== 7))).toBeLessThan(1);
+    // It must name a real particle, as a whole number.
+    for (const bad of ['', '?particle=', '?particle=300', '?particle=-1', '?particle=1.5', '?particle=abc', '?particle=9999999999']) {
+      expect((await get(`/api/similar${bad}`)).status).toBe(400);
+    }
+  });
+
   it('answers a made-up buffer name with a plain 404', async () => {
     await start();
     for (const name of ['constructor', 'toString', '__proto__', 'nope']) {

@@ -12,7 +12,7 @@
  */
 
 /** Every arrangement the viewer offers, in the order of its tabs and of the keys 1 to 9. */
-export const ARRANGE = ['map', 'timeline', 'projects', 'sessions'] as const;
+export const ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'around'] as const;
 export type ArrangeName = (typeof ARRANGE)[number];
 
 /** The ones that can be remembered or asked for in the address: they need nothing selected. */
@@ -550,8 +550,86 @@ export function arrangeSessions(input: ArrangeInput, aspect: number): Arrangemen
 
 const discOf = (discs: SessionDiscs, particle: number): number => discs.discOf[particle]!;
 
+// ---- around one chunk -------------------------------------------------------------------------
+
+export interface AroundInput {
+  /** The chunk everything is measured against. */
+  focus: number;
+  /** How alike it is to each chunk, in particle order: 1 is identical. */
+  sims: ArrayLike<number>;
+}
+
+const similarity = (v: number | undefined): number => (v !== undefined && Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : -1);
+
+/** A few round similarity values strictly between two ends, highest first: where the rings go. */
+export function ringLevels(near: number, far: number): number[] {
+  const span = near - far;
+  if (!(span > 0.02)) return [];
+  const step = [0.02, 0.05, 0.1, 0.2, 0.25].find((s) => span / s <= 5) ?? 0.5;
+  const out: number[] = [];
+  for (let k = Math.ceil(near / step - 1e-9) - 1; k * step > far + step * 0.3 && out.length < 6; k--) out.push(Number((k * step).toFixed(2)));
+  return out;
+}
+
+/** How far out the nearest chunk sits, and the rim, in the same units as the box. */
+export const AROUND = { inner: 0.2, rim: 1.5 } as const;
+
+/** The scale of the around arrangement: the similarity at the inner edge and at the rim. */
+export function aroundScale(n: number, around: AroundInput): { near: number; far: number; radius: (sim: number) => number } {
+  const others: number[] = [];
+  for (let i = 0; i < n; i++) if (i !== around.focus) others.push(similarity(around.sims[i]));
+  others.sort((a, b) => b - a);
+  const near = others.length > 0 ? others[0]! : 1;
+  // The least alike fiftieth would stretch the scale for everything else, so it shares the rim.
+  const far = others.length > 0 ? others[Math.min(others.length - 1, Math.floor(others.length * 0.98))]! : 0;
+  const span = Math.max(1e-6, near - far);
+  return { near, far, radius: (sim) => AROUND.inner + (AROUND.rim - AROUND.inner) * Math.min(1, Math.max(0, (near - sim) / span)) };
+}
+
+/**
+ * What else is like this: the selected chunk sits in the middle and every other chunk is placed
+ * by how alike it is, nearest first. Distance from the centre is unlikeness, on one straight
+ * scale from the nearest chunk to the rim. The direction is the one it lies in on the map, so
+ * neighbours in meaning stay on the same side. Rings mark round similarity values.
+ */
+export function arrangeAround(input: ArrangeInput, _aspect: number, around: AroundInput): Arrangement {
+  const { n, home } = input;
+  const { focus } = around;
+  const scale = aroundScale(n, around);
+  const targets = new Float32Array(n * 3);
+  const fx = home?.[focus * 3] ?? 0;
+  const fy = home?.[focus * 3 + 1] ?? 0;
+  for (let i = 0; i < n; i++) {
+    if (i === focus) continue; // the centre
+    const r = scale.radius(similarity(around.sims[i]));
+    const dx = (home?.[i * 3] ?? 0) - fx;
+    const dy = (home?.[i * 3 + 1] ?? 0) - fy;
+    // Nothing to take a direction from (no map, or the very same spot): fan them out, do not stack them.
+    const angle = Math.hypot(dx, dy) > 1e-9 ? Math.atan2(dy, dx) : i * GOLDEN_ANGLE;
+    targets[i * 3] = r * Math.cos(angle);
+    targets[i * 3 + 1] = r * Math.sin(angle);
+  }
+
+  const marks: Mark[] = [];
+  const lines: number[] = [];
+  if (n > 1) {
+    for (const level of ringLevels(scale.near, scale.far)) {
+      const r = scale.radius(level);
+      ring(0, 0, r, lines, 96);
+      marks.push({ text: level.toFixed(2), at: [0, r, 0], kind: 'tick', anchor: 'middle' });
+    }
+    ring(0, 0, AROUND.rim, lines, 96);
+    marks.push({ text: `${scale.far.toFixed(2)} or less`, at: [0, AROUND.rim, 0], kind: 'tick', anchor: 'middle' });
+  }
+  // A round shape whatever the screen: unlikeness has to mean the same distance in every direction.
+  const half = AROUND.rim * 1.07;
+  const pitch = Math.min(0.05, Math.max(0.008, Math.sqrt((Math.PI * AROUND.rim ** 2) / Math.max(1, n))));
+  return { targets, box: { halfW: half, halfH: half }, pitch, faceOn: true, marks, lines: Float32Array.from(lines) };
+}
+
 /** One line under the tabs saying what the current arrangement shows. */
 export function arrangeNote(name: ArrangeName, input: ArrangeInput): string {
+  if (name === 'around') return 'around the selected chunk: the nearer the centre, the more alike. Rings are similarity, where 1 is identical. Each chunk keeps the direction it lies in on the map.';
   if (name === 'sessions') {
     const { count } = sessionDiscs(input);
     const longest = count.reduce((a, c) => Math.max(a, c), 0);

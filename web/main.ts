@@ -6,9 +6,9 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { Activity } from './Activity.ts';
 import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
-import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search } from './api.ts';
+import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search, similar } from './api.ts';
 import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse, TraceStep } from './api.ts';
-import { ARRANGE, arrangeNote, arrangeProjects, arrangeSessions, arrangeTimeline } from './arrange.ts';
+import { ARRANGE, arrangeAround, arrangeNote, arrangeProjects, arrangeSessions, arrangeTimeline } from './arrange.ts';
 import type { ArrangeInput, ArrangeName, Arrangement } from './arrange.ts';
 import { Cloud } from './Cloud.ts';
 import { Hud } from './hud.ts';
@@ -212,7 +212,9 @@ async function start(): Promise<void> {
 
   const select = async (particle: number) => {
     cloud.selected = particle;
-    rig.focus(where(particle), Math.min(rig.distance, 1.4));
+    // Around is always around the selected point: choosing another one re-centres on it.
+    if (arrange === 'around') void openAround(particle);
+    else rig.focus(where(particle), Math.min(rig.distance, 1.4));
     chunkAbort?.abort();
     chunkAbort = new AbortController();
     // A path stays while the selection moves along it, and goes when the selection leaves it.
@@ -394,7 +396,7 @@ async function start(): Promise<void> {
       canvas.dataset.color = mode;
     },
     onToggle: applyToggle,
-    onArrange: (name) => setArrange(name),
+    onArrange: (name) => requestArrange(name),
   });
 
   const labels = new Labels(document.getElementById('labels') as HTMLElement, manifest.clusters, corpus.cluster, (centre, radius) => {
@@ -444,7 +446,11 @@ async function start(): Promise<void> {
   canvas.addEventListener('pointerup', (e) => {
     canvas.classList.remove('dragging');
     // A click is a press and release in nearly the same place; anything else was a drag.
-    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 5 && hovered >= 0) void select(hovered);
+    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 5) {
+      // A finger does not hover, so a tap looks for a point under itself.
+      const target = hovered >= 0 ? hovered : e.pointerType !== 'mouse' && cloud.settled ? pick(e.clientX, e.clientY, 22) : -1;
+      if (target >= 0) void select(target);
+    }
     downAt = null;
   });
 
@@ -483,7 +489,7 @@ async function start(): Promise<void> {
     } else if (/^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target) && !tour.active && document.getElementById('intro')?.hidden !== false) {
       // 1 to 9 choose an arrangement, in the order of the tabs. Never while typing, touring or being welcomed.
       const name = ARRANGE[Number(e.key) - 1];
-      if (name) setArrange(name);
+      if (name) requestArrange(name);
     } else if (e.key === 'Escape') {
       clearSearch();
       hud.clearQuery();
@@ -579,8 +585,19 @@ async function start(): Promise<void> {
   // --- arrangements: other ways to lay the same particles out ------------------------------------
   const arrangeInput: ArrangeInput = { n: manifest.n, ts, project: projectOf, projectNames: manifest.projects.map((p) => p.name), home: corpus.home, session: corpus.session };
   /** Works out where every particle goes in an arrangement. Null for the map, which has its own places. */
+  /** What "around" is centred on, and how alike that chunk is to every other. Kept so the shape can be rebuilt. */
+  let around: { focus: number; sims: Float32Array } | null = null;
+  let aroundAbort: AbortController | null = null;
   const build = (name: ArrangeName, aspect: number): Arrangement | null =>
-    name === 'timeline' ? arrangeTimeline(arrangeInput, aspect) : name === 'projects' ? arrangeProjects(arrangeInput, aspect) : name === 'sessions' ? arrangeSessions(arrangeInput, aspect) : null;
+    name === 'timeline'
+      ? arrangeTimeline(arrangeInput, aspect)
+      : name === 'projects'
+        ? arrangeProjects(arrangeInput, aspect)
+        : name === 'sessions'
+          ? arrangeSessions(arrangeInput, aspect)
+          : name === 'around' && around
+            ? arrangeAround(arrangeInput, aspect, around)
+            : null;
   /** The proportions of the free area the current shape was built for. */
   let shapeAspect = 1;
   /** Where the camera was looking from when the map was last left, to go back to. */
@@ -642,6 +659,7 @@ async function start(): Promise<void> {
    * already on goes back to its full view, which is how to zoom out again after looking closely.
    */
   const setArrange = (name: ArrangeName, opts: { instant?: boolean; remember?: boolean; again?: boolean } = {}) => {
+    if (name === 'around' && !around) return; // nothing to be around yet
     if (name === arrange && !opts.again) {
       rig.home();
       return;
@@ -681,6 +699,33 @@ async function start(): Promise<void> {
     canvas.dataset.arrange = name;
     canvas.dataset.settled = '0';
     canvas.dataset.extent = next ? `${next.box.halfW.toFixed(3)},${next.box.halfH.toFixed(3)}` : '';
+    canvas.dataset.around = name === 'around' && around ? String(around.focus) : '-1';
+  };
+
+  /** Asks how alike `particle` is to everything, then arranges everything around it. */
+  const openAround = async (particle: number) => {
+    aroundAbort?.abort();
+    aroundAbort = new AbortController();
+    try {
+      const sims = await similar(particle, aroundAbort.signal);
+      if (sims.length !== manifest.n) throw new Error('The answer does not match the corpus');
+      around = { focus: particle, sims };
+      setArrange('around', { again: true });
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) hud.setArrangeNote('Could not work out what is like this point. Try again in a moment.');
+    }
+  };
+
+  /** A tab or a number key asks for an arrangement. "around" needs a selected point first. */
+  const requestArrange = (name: ArrangeName) => {
+    if (name !== 'around') return setArrange(name);
+    if (cloud.selected < 0) {
+      if (arrange === 'around') rig.home();
+      else hud.setArrangeNote('select a point first: click one in any view, then come back here to see what is like it.');
+      return;
+    }
+    if (arrange === 'around' && around?.focus === cloud.selected) return rig.home();
+    void openAround(cloud.selected);
   };
   hud.setArrangeNote(arrangeNote('map', arrangeInput));
   canvas.dataset.arrange = 'map';
@@ -721,6 +766,11 @@ async function start(): Promise<void> {
     }
     const settled = cloud.settled ? '1' : '0';
     if (canvas.dataset.settled !== settled) canvas.dataset.settled = settled;
+    const chosen = String(cloud.selected);
+    if (canvas.dataset.selected !== chosen) {
+      canvas.dataset.selected = chosen;
+      hud.setAroundEnabled(cloud.selected >= 0 || arrange === 'around');
+    }
 
     // Nothing can be pointed at while it is gliding to a new place: the positions on hand are stale.
     if (pointer && pointerMoved && !rig.isDragging && cloud.settled) {

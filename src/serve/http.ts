@@ -16,7 +16,7 @@ import type { RepeatGroup, RepeatsReport } from '../insight/repeats.ts';
 import { buildDemoStore, hashEmbedder } from '../prove/demo.ts';
 import { buildViewerData } from './export.ts';
 import type { ViewerData } from './export.ts';
-import { shapeChunk, shapeSearch } from './shape.ts';
+import { shapeChunk, similarities, shapeSearch } from './shape.ts';
 import type { Describe } from './shape.ts';
 import { Settle, storeStamp } from './watch.ts';
 
@@ -227,6 +227,13 @@ export function createHandler(current: () => Loaded | null, port: number, opts: 
       const particle = intParam(q, 'particle', -1, 0, Math.max(0, engine.n - 1));
       if (particle < 0 || !q.has('particle')) throw new HttpError(400, 'particle is required');
       return json(shapeChunk(data.nodeAt[particle]!, engine.hnsw, describe));
+    }
+    if (route === 'similar') {
+      // Numbers only: how alike the chosen chunk is to each chunk, in particle order.
+      const particle = intParam(q, 'particle', -1, 0, Math.max(0, engine.n - 1));
+      if (particle < 0 || !q.has('particle')) throw new HttpError(400, 'particle is required');
+      const sims = similarities(engine.vectors, engine.dim, engine.n, data.nodeAt[particle]!, data.nodeAt);
+      return { type: 'application/octet-stream', body: Buffer.from(sims.buffer, sims.byteOffset, sims.byteLength) };
     }
     throw new HttpError(404, 'Not found');
   }
