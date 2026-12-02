@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeNote, arrangeTimeline, binOf, boxFor, calendarTicks, isArrange, isSavedArrange, laneCount, timeBins } from '../../web/arrange.ts';
+import { ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeNote, arrangeProjects, arrangeTimeline, binOf, boxFor, calendarTicks, isArrange, isSavedArrange, laneCount, projectIslands, shelfPack, timeBins } from '../../web/arrange.ts';
 import type { ArrangeInput, Arrangement } from '../../web/arrange.ts';
 
 const DAY = 24 * 3600;
@@ -21,6 +21,25 @@ function history(n: number, days: number, projects: number, seed = 7): ArrangeIn
   // Squaring the draw makes low indices common, which is what "index 0 is the largest" means.
   const project = Array.from({ length: n }, () => Math.min(projects - 1, Math.floor(rand() ** 2 * projects)));
   return { n, ts: Uint32Array.from(ts), project: Uint32Array.from(project), projectNames: Array.from({ length: projects }, (_, i) => `project-${i}`) };
+}
+
+/**
+ * The same history with a place in the map for every chunk: each project is a lopsided blob
+ * somewhere of its own, with a few chunks that strayed far from it.
+ */
+function mapped(input: ArrangeInput, seed = 11): ArrangeInput {
+  const rand = rng(seed);
+  const projects = input.projectNames.length;
+  const centre = Array.from({ length: projects }, () => [rand() * 6 - 3, rand() * 6 - 3, rand() * 6 - 3]);
+  const home = new Float32Array(input.n * 3);
+  for (let i = 0; i < input.n; i++) {
+    const c = centre[input.project[i]!]!;
+    const far = rand() < 0.02 ? 9 : 1;
+    home[i * 3] = c[0]! + (rand() + rand() - 1) * 0.9 * far;
+    home[i * 3 + 1] = c[1]! + (rand() + rand() - 1) * 0.4 * far;
+    home[i * 3 + 2] = c[2]! + (rand() + rand() - 1) * 0.6 * far;
+  }
+  return { ...input, home };
 }
 
 const point = (a: Arrangement, i: number) => [a.targets[i * 3]!, a.targets[i * 3 + 1]!, a.targets[i * 3 + 2]!] as const;
@@ -46,8 +65,10 @@ describe('the names of the arrangements', () => {
   });
 
   it('accepts only its own names', () => {
-    expect(isArrange('timeline')).toBe(true);
-    expect(isSavedArrange('timeline')).toBe(true);
+    for (const name of ['map', 'timeline', 'projects']) {
+      expect(isArrange(name)).toBe(true);
+      expect(isSavedArrange(name)).toBe(true);
+    }
     for (const bad of ['', 'Map', 'constructor', '__proto__', 'toString', null, undefined, 3, {}]) {
       expect(isArrange(bad)).toBe(false);
       expect(isSavedArrange(bad)).toBe(false);
@@ -256,8 +277,211 @@ describe('the timeline arrangement', () => {
   });
 });
 
+describe('standing discs on shelves', () => {
+  const sizes = (n: number, seed: number) => {
+    const rand = rng(seed);
+    return Array.from({ length: n }, () => 0.2 + rand() ** 3 * 4);
+  };
+  const opts = { gap: 0.1, band: 0.1, align: 'start' as const };
+
+  it('keeps every disc whole, inside the box and clear of the others, on wide and tall screens', () => {
+    for (const aspect of [0.6, 1, 1.6, 2.2]) {
+      for (const n of [1, 2, 7, 40, 300]) {
+        const radii = sizes(n, n + 3);
+        const box = boxFor(aspect);
+        const packed = shelfPack(radii, box, opts);
+        expect(packed.scale).toBeGreaterThan(0);
+        for (let i = 0; i < n; i++) {
+          const r = radii[i]! * packed.scale;
+          expect(Math.abs(packed.x[i]!) + r).toBeLessThanOrEqual(box.halfW + 1e-5);
+          expect(Math.abs(packed.y[i]!) + r).toBeLessThanOrEqual(box.halfH + 1e-5);
+          for (let j = 0; j < i; j++) {
+            const apart = Math.hypot(packed.x[i]! - packed.x[j]!, packed.y[i]! - packed.y[j]!);
+            expect(apart).toBeGreaterThan((radii[i]! + radii[j]!) * packed.scale);
+          }
+        }
+      }
+    }
+  });
+
+  it('reads like a page: left to right along a shelf, then the next shelf down, every disc touching its shelf', () => {
+    const radii = sizes(60, 5);
+    const packed = shelfPack(radii, boxFor(1.6), opts);
+    expect(packed.shelves.length).toBeGreaterThan(1);
+    expect(packed.shelves.reduce((a, s) => a + s.count, 0)).toBe(60);
+    let next = 0;
+    let above = Infinity;
+    for (const shelf of packed.shelves) {
+      expect(shelf.first).toBe(next);
+      expect(shelf.y).toBeLessThan(above);
+      for (let i = shelf.first; i < shelf.first + shelf.count; i++) {
+        if (i > shelf.first) expect(packed.x[i]!).toBeGreaterThan(packed.x[i - 1]!);
+        expect(packed.y[i]! - radii[i]! * packed.scale).toBeCloseTo(shelf.y, 5);
+      }
+      // The band under a shelf is kept clear for its names.
+      above = shelf.y - opts.band;
+      next += shelf.count;
+    }
+    // A shelf that is not full starts at the same left edge as the others, or sits in the middle.
+    const lefts = packed.shelves.map((s) => packed.x[s.first]! - radii[s.first]! * packed.scale * (1 + opts.gap));
+    for (const left of lefts) expect(left).toBeCloseTo(lefts[0]!, 5);
+    const centred = shelfPack(radii, boxFor(1.6), { ...opts, align: 'center' });
+    const last = centred.shelves.at(-1)!;
+    const a = centred.x[last.first]! - radii[last.first]! * centred.scale * (1 + opts.gap);
+    const b = centred.x[last.first + last.count - 1]! + radii[last.first + last.count - 1]! * centred.scale * (1 + opts.gap);
+    expect(a + b).toBeCloseTo(0, 5);
+  });
+
+  it('uses the room it is given: more shelves on a tall screen, bigger discs than one long row', () => {
+    const radii = sizes(40, 9);
+    const wide = shelfPack(radii, boxFor(2.2), opts);
+    const tall = shelfPack(radii, boxFor(0.6), opts);
+    expect(tall.shelves.length).toBeGreaterThan(wide.shelves.length);
+    const oneRow = (2 * boxFor(1.6).halfW) / radii.reduce((a, r) => a + 2 * r * (1 + opts.gap), 0);
+    expect(shelfPack(radii, boxFor(1.6), opts).scale).toBeGreaterThan(oneRow * 2);
+  });
+
+  it('prefers even shelves when the discs would be nearly as large', () => {
+    const six = [32.6, 32.3, 32, 31.1, 31, 30.6];
+    expect(shelfPack(six, boxFor(1.95), { gap: 0.1, band: 0.14, align: 'center' }).shelves.map((s) => s.count)).toEqual([3, 3]);
+    expect(shelfPack(six, boxFor(0.65), { gap: 0.1, band: 0.14, align: 'center' }).shelves.map((s) => s.count)).toEqual([2, 2, 2]);
+  });
+
+  it('survives nothing, a disc of no size, and a box too short for its name bands', () => {
+    expect(shelfPack([], boxFor(1), opts)).toMatchObject({ scale: 1, shelves: [] });
+    const dot = shelfPack([0, 0, 3], boxFor(1), opts);
+    expect([...dot.x, ...dot.y].every(Number.isFinite)).toBe(true);
+    const cramped = shelfPack(sizes(12, 2), { halfW: 1, halfH: 0.04 }, opts);
+    expect(cramped.scale).toBeGreaterThan(0);
+    expect([...cramped.x, ...cramped.y].every(Number.isFinite)).toBe(true);
+  });
+});
+
+describe('the projects arrangement', () => {
+  const input = mapped(history(6000, 200, 9));
+  const a = arrangeProjects(input, 1.6);
+  const { islands } = projectIslands(input, 1.6);
+  const counts = new Map<number, number>();
+  for (let i = 0; i < input.n; i++) counts.set(input.project[i]!, (counts.get(input.project[i]!) ?? 0) + 1);
+
+  it('is finite, inside its box, the same every time, and drawn as a cloud', () => {
+    expectInsideBox(a, input.n);
+    expect(arrangeProjects(input, 1.6).targets).toEqual(a.targets);
+    expect(a.pitch).toBe(0);
+    expect(a.faceOn).toBe(true);
+  });
+
+  it('gives every project with chunks one island, and no two islands touch', () => {
+    expect(islands.map((island) => island.project).sort((x, y) => x - y)).toEqual([...counts.keys()].sort((x, y) => x - y));
+    for (let i = 0; i < islands.length; i++) {
+      expect(islands[i]!.count).toBe(counts.get(islands[i]!.project));
+      for (let j = 0; j < i; j++) {
+        const apart = Math.hypot(islands[i]!.x - islands[j]!.x, islands[i]!.y - islands[j]!.y);
+        expect(apart).toBeGreaterThan(islands[i]!.radius + islands[j]!.radius);
+      }
+    }
+  });
+
+  it("makes an island's area follow its number of chunks, largest first", () => {
+    const perChunk = islands.map((island) => island.radius ** 2 / island.count);
+    for (const v of perChunk) expect(v).toBeCloseTo(perChunk[0]!, 8);
+    // The corpus lists projects largest first, and the islands keep that order: top row, from the left.
+    expect(islands.map((island) => island.project)).toEqual([...islands.map((island) => island.project)].sort((x, y) => x - y));
+    expect(islands[0]!.y).toBeGreaterThanOrEqual(Math.max(...islands.map((island) => island.y)) - islands[0]!.radius);
+    expect(islands[0]!.x).toBeLessThan(islands[1]!.x);
+  });
+
+  it('keeps every chunk on its own island, strays included', () => {
+    const of = new Map(islands.map((island) => [island.project, island]));
+    for (let i = 0; i < input.n; i++) {
+      const island = of.get(input.project[i]!)!;
+      const [x, y, z] = point(a, i);
+      expect(Math.hypot(x - island.x, y - island.y)).toBeLessThanOrEqual(island.radius + 1e-6);
+      // A lens, not a ball: seen from the front, depth must not carry a chunk out of its ring.
+      expect(Math.abs(z)).toBeLessThanOrEqual(island.radius * 0.5 + 1e-6);
+    }
+  });
+
+  it('keeps the shape each project has in the map: same bearings, same order outward', () => {
+    const { centres } = projectIslands(input, 1.6);
+    for (const island of islands.slice(0, 4)) {
+      const rows: { was: number; now: number }[] = [];
+      for (let i = 0; i < input.n; i++) {
+        if (input.project[i] !== island.project) continue;
+        const hx = input.home![i * 3]! - centres[island.project * 3]!;
+        const hy = input.home![i * 3 + 1]! - centres[island.project * 3 + 1]!;
+        const [x, y] = point(a, i);
+        const dx = x - island.x;
+        const dy = y - island.y;
+        // The bearing from the island's centre is the bearing from the project's centre in the map.
+        expect(dx * hy - dy * hx).toBeCloseTo(0, 4);
+        expect(dx * hx + dy * hy).toBeGreaterThanOrEqual(0);
+        rows.push({ was: Math.hypot(hx, hy), now: Math.hypot(dx, dy) });
+      }
+      rows.sort((p, q) => p.was - q.was);
+      for (let k = 1; k < rows.length; k++) expect(rows[k]!.now).toBeGreaterThanOrEqual(rows[k - 1]!.now - 1e-6);
+      // Most of the island is the shape itself, not chunks pressed against the shore.
+      const onShore = rows.filter((r) => r.now > island.radius * 0.96).length;
+      expect(onShore / rows.length).toBeLessThan(0.1);
+      // It keeps some depth, so it still reads as a cloud when the view is turned.
+      const depth = Array.from({ length: input.n }, (_, i) => (input.project[i] === island.project ? Math.abs(point(a, i)[2]) : 0));
+      expect(Math.max(...depth)).toBeGreaterThan(island.radius * 0.05);
+    }
+  });
+
+  it('names every island with its project and its count, under the island, and rings it', () => {
+    const names = a.marks.filter((m) => m.kind === 'name');
+    expect(names).toHaveLength(islands.length);
+    expect(a.marks).toHaveLength(islands.length);
+    for (const island of islands) {
+      const mark = names.find((m) => m.project === island.project)!;
+      expect(mark.text).toBe(`project-${island.project}`);
+      expect(mark.note).toBe(island.count.toLocaleString('en-US'));
+      expect(mark.anchor).toBe('middle');
+      expect(mark.at[0]).toBeCloseTo(island.x, 5);
+      expect(mark.at[1]).toBeLessThan(island.y - island.radius);
+      // Nearer its own island than any other.
+      const d = (other: (typeof islands)[number]) => Math.hypot(mark.at[0] - other.x, mark.at[1] - other.y) - other.radius;
+      for (const other of islands) if (other !== island) expect(d(island)).toBeLessThan(d(other));
+    }
+    expect(a.lines.length).toBe(islands.length * 56 * 6);
+  });
+
+  it('reshapes for a phone without losing an island', () => {
+    const phone = arrangeProjects(input, 0.6);
+    expectInsideBox(phone, input.n);
+    expect(phone.box.halfH).toBeGreaterThan(phone.box.halfW);
+    expect(phone.marks).toHaveLength(islands.length);
+    expect(projectIslands(input, 0.6).shelves.length).toBeGreaterThan(projectIslands(input, 2.2).shelves.length);
+  });
+
+  it('handles nothing, one chunk, an empty project, one huge project, and a history with no map', () => {
+    const none = arrangeProjects({ n: 0, ts: new Uint32Array(0), project: new Uint32Array(0), projectNames: [], home: new Float32Array(0) }, 1.6);
+    expectInsideBox(none, 0);
+    expect(none.marks).toHaveLength(0);
+    const one = arrangeProjects(mapped(history(1, 1, 1)), 1.6);
+    expectInsideBox(one, 1);
+    expect(one.marks).toHaveLength(1);
+    // A project the corpus names but has no chunks for gets no island and no name.
+    const gap = mapped(history(500, 60, 3));
+    const skipped = arrangeProjects({ ...gap, projectNames: [...gap.projectNames, 'empty'] }, 1.6);
+    expect(skipped.marks.map((m) => m.text)).not.toContain('empty');
+    // One project a thousand times the size of another: both are still there.
+    const skew = mapped(history(4000, 90, 2));
+    const lone = Uint32Array.from(skew.project, (_, i) => (i < 4 ? 1 : 0));
+    const lopsided = arrangeProjects({ ...skew, project: lone }, 1.6);
+    expectInsideBox(lopsided, 4000);
+    expect(lopsided.marks.map((m) => m.note)).toEqual(['3,996', '4']);
+    // Without map places every chunk sits on its island's centre, which is still a picture.
+    const bare = arrangeProjects(history(300, 30, 3), 1.6);
+    expectInsideBox(bare, 300);
+    expect(bare.marks).toHaveLength(3);
+  });
+});
+
 describe('the line under the tabs', () => {
   it('says what each arrangement shows, with the real bar width', () => {
+    expect(arrangeNote('projects', history(10, 30, 2))).toContain('island');
     expect(arrangeNote('map', history(10, 30, 2))).toContain('meaning');
     expect(arrangeNote('timeline', history(10, 30, 2))).toContain('each bar is a week');
     expect(arrangeNote('timeline', history(10, 3 * 365, 2))).toMatch(/each bar is \d+ weeks/);

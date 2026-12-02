@@ -8,7 +8,7 @@ import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
 import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search } from './api.ts';
 import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse } from './api.ts';
-import { ARRANGE, arrangeNote, arrangeTimeline } from './arrange.ts';
+import { ARRANGE, arrangeNote, arrangeProjects, arrangeTimeline } from './arrange.ts';
 import type { ArrangeInput, ArrangeName, Arrangement } from './arrange.ts';
 import { Cloud } from './Cloud.ts';
 import { Hud } from './hud.ts';
@@ -506,7 +506,9 @@ async function start(): Promise<void> {
   let fitted = false;
 
   // --- arrangements: other ways to lay the same particles out ------------------------------------
-  const arrangeInput: ArrangeInput = { n: manifest.n, ts, project: projectOf, projectNames: manifest.projects.map((p) => p.name) };
+  const arrangeInput: ArrangeInput = { n: manifest.n, ts, project: projectOf, projectNames: manifest.projects.map((p) => p.name), home: corpus.home };
+  /** Works out where every particle goes in an arrangement. Null for the map, which has its own places. */
+  const build = (name: ArrangeName, aspect: number): Arrangement | null => (name === 'timeline' ? arrangeTimeline(arrangeInput, aspect) : name === 'projects' ? arrangeProjects(arrangeInput, aspect) : null);
   /** The proportions of the free area the current shape was built for. */
   let shapeAspect = 1;
   /** Where the camera was looking from when the map was last left, to go back to. */
@@ -574,7 +576,7 @@ async function start(): Promise<void> {
     }
     const instant = opts.instant === true || reducedMotion;
     const free = freeArea();
-    const next = name === 'timeline' ? arrangeTimeline(arrangeInput, free.w / free.h) : null;
+    const next = build(name, free.w / free.h);
     if (arrange === 'map' && name !== 'map') mapAngles = { theta: rig.theta, phi: rig.phi };
     arrange = name;
     shape = next;

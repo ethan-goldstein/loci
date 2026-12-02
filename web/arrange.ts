@@ -12,11 +12,11 @@
  */
 
 /** Every arrangement the viewer offers, in the order of its tabs and of the keys 1 to 9. */
-export const ARRANGE = ['map', 'timeline'] as const;
+export const ARRANGE = ['map', 'timeline', 'projects'] as const;
 export type ArrangeName = (typeof ARRANGE)[number];
 
 /** The ones that can be remembered or asked for in the address: they need nothing selected. */
-export const SAVED_ARRANGE = ['map', 'timeline'] as const;
+export const SAVED_ARRANGE = ['map', 'timeline', 'projects'] as const;
 export type SavedArrange = (typeof SAVED_ARRANGE)[number];
 
 export function isArrange(value: unknown): value is ArrangeName {
@@ -37,6 +37,8 @@ export interface Mark {
   anchor: 'start' | 'middle' | 'end';
   /** For a name: the project it stands for, or null when it stands for several. */
   project?: number | null;
+  /** A quiet figure shown after the text, such as a count. */
+  note?: string;
 }
 
 export interface Box {
@@ -49,7 +51,11 @@ export interface Arrangement {
   targets: Float32Array;
   /** Every target lies inside this box, centred on the origin. */
   box: Box;
-  /** The gap between neighbouring points, which sets how bright each one may be drawn. */
+  /**
+   * For rows and columns: the gap between neighbouring points, which sets how large and how
+   * bright each one is drawn. Zero for a shape that is a cloud, not a grid; it is drawn as the
+   * map is.
+   */
   pitch: number;
   /** True for a flat shape that should be looked at straight on. */
   faceOn: boolean;
@@ -67,6 +73,8 @@ export interface ArrangeInput {
   project: ArrayLike<number>;
   /** Project names by index. */
   projectNames: readonly string[];
+  /** Where each particle rests in the map: n * 3 numbers. Needed by arrangements that keep the map's shapes. */
+  home?: ArrayLike<number>;
 }
 
 /** The box an arrangement fills on a screen whose free area is `aspect` times as wide as tall. */
@@ -231,8 +239,221 @@ export function arrangeTimeline(input: ArrangeInput, aspect: number): Arrangemen
   return { targets, box, pitch, faceOn: true, marks, lines: Float32Array.from(lines) };
 }
 
+// ---- packing discs onto shelves ---------------------------------------------------------------
+
+export interface Shelf {
+  /** Index of the first disc on this shelf, and how many it holds. */
+  first: number;
+  count: number;
+  /** The height of the line the discs stand on. */
+  y: number;
+}
+
+export interface Packed {
+  /** Centre of each disc. */
+  x: Float32Array;
+  y: Float32Array;
+  /** What each given radius was multiplied by to fit. */
+  scale: number;
+  shelves: Shelf[];
+}
+
+export interface PackOptions {
+  /** Space around each disc, as a fraction of its radius. */
+  gap: number;
+  /** Room kept under every shelf, in the box's own units, for names or dates. */
+  band: number;
+  /** Whether a shelf that is not full starts at the left or sits in the middle. */
+  align: 'start' | 'center';
+}
+
+/**
+ * Stands discs on shelves, in the order given, like words on lines: left to right, then down.
+ * Every disc keeps its order and touches its shelf, so a row reads along its baseline. The shelf
+ * width is chosen to let the discs be as large as the box allows; between two widths that are
+ * nearly as good, the one with the more even shelves wins.
+ */
+export function shelfPack(radii: ArrayLike<number>, box: Box, opts: PackOptions): Packed {
+  const n = radii.length;
+  const x = new Float32Array(n);
+  const y = new Float32Array(n);
+  if (n === 0) return { x, y, scale: 1, shelves: [] };
+  const wide = (i: number) => 2 * Math.max(radii[i]!, 1e-9) * (1 + opts.gap);
+  let widest = 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    widest = Math.max(widest, wide(i));
+    sum += wide(i);
+  }
+
+  /** Breaks the discs into shelves no wider than `limit`. */
+  const layout = (limit: number) => {
+    const rows: { first: number; count: number; w: number; h: number }[] = [];
+    let row = { first: 0, count: 0, w: 0, h: 0 };
+    for (let i = 0; i < n; i++) {
+      if (row.count > 0 && row.w + wide(i) > limit + 1e-9) {
+        rows.push(row);
+        row = { first: i, count: 0, w: 0, h: 0 };
+      }
+      row.w += wide(i);
+      row.h = Math.max(row.h, wide(i));
+      row.count++;
+    }
+    rows.push(row);
+    const w = Math.max(...rows.map((r) => r.w));
+    const h = rows.reduce((a, r) => a + r.h, 0);
+    const room = 2 * box.halfH - rows.length * opts.band;
+    const scale = room > 0 ? Math.min((2 * box.halfW) / w, room / h) : 0;
+    // Size comes first. A short last shelf costs a little, so three and three beats four and two.
+    const even = Math.min(...rows.map((r) => r.w)) / w;
+    return { rows, w, scale, score: scale * (0.94 + 0.06 * even) };
+  };
+
+  let best = layout(sum);
+  for (let step = 0; step < 48; step++) {
+    // More tries at the narrow end, where one more disc per shelf changes the most.
+    const tried = layout(widest + (sum - widest) * (step / 48) ** 2);
+    if (tried.score > best.score + 1e-12) best = tried;
+  }
+  // A box too short for even its name bands still gets a picture: the bands give way.
+  const scale = best.scale > 0 ? best.scale : Math.min((2 * box.halfW) / best.w, (2 * box.halfH) / best.rows.reduce((a, r) => a + r.h, 0));
+  const band = best.scale > 0 ? opts.band : 0;
+
+  const total = best.rows.reduce((a, r) => a + r.h * scale + band, 0);
+  let top = total / 2;
+  const shelves: Shelf[] = [];
+  for (const row of best.rows) {
+    const shelf = top - row.h * scale;
+    let left = opts.align === 'center' ? (-row.w * scale) / 2 : -box.halfW + (2 * box.halfW - best.w * scale) / 2;
+    for (let i = row.first; i < row.first + row.count; i++) {
+      x[i] = left + (wide(i) * scale) / 2;
+      y[i] = shelf + Math.max(radii[i]!, 1e-9) * scale;
+      left += wide(i) * scale;
+    }
+    shelves.push({ first: row.first, count: row.count, y: shelf });
+    top = shelf - band;
+  }
+  return { x, y, scale, shelves };
+}
+
+/** A circle as guide-line segments, six numbers each. */
+function ring(cx: number, cy: number, r: number, out: number[], segments = 56): void {
+  for (let s = 0; s < segments; s++) {
+    const a = (s / segments) * Math.PI * 2;
+    const b = ((s + 1) / segments) * Math.PI * 2;
+    out.push(cx + r * Math.cos(a), cy + r * Math.sin(a), 0, cx + r * Math.cos(b), cy + r * Math.sin(b), 0);
+  }
+}
+
+// ---- projects ---------------------------------------------------------------------------------
+
+export interface Island {
+  project: number;
+  count: number;
+  x: number;
+  y: number;
+  /** Every particle of the project lies within this distance of the centre, seen from the front. */
+  radius: number;
+  /** What the project's shape in the map was multiplied by. */
+  zoom: number;
+}
+
+/**
+ * How much of an island's depth is kept. Islands share one plane and are looked at from the
+ * front, where depth would push the ones at the sides out of their rings, so they are flattened
+ * to a lens: enough to read as a cloud when the view is turned, and no more.
+ */
+const ISLAND_DEPTH = 0.3;
+
+/** Where each project's island sits and how big it is. Area follows the number of chunks. */
+export function projectIslands(input: ArrangeInput, aspect: number): { islands: Island[]; centres: Float64Array; shelves: Shelf[]; band: number } {
+  const { n, project, projectNames, home } = input;
+  const box = boxFor(aspect);
+  const projects = projectNames.length;
+  const count = new Uint32Array(projects);
+  const centres = new Float64Array(projects * 3);
+  for (let i = 0; i < n; i++) {
+    const p = project[i]!;
+    if (p >= projects) continue;
+    count[p] = count[p]! + 1;
+    for (let k = 0; k < 3; k++) centres[p * 3 + k] = centres[p * 3 + k]! + (home?.[i * 3 + k] ?? 0);
+  }
+  const spread = new Float64Array(projects);
+  for (let p = 0; p < projects; p++) for (let k = 0; k < 3; k++) if (count[p]! > 0) centres[p * 3 + k] = centres[p * 3 + k]! / count[p]!;
+  for (let i = 0; i < n; i++) {
+    const p = project[i]!;
+    if (p >= projects) continue;
+    spread[p] = spread[p]! + ((home?.[i * 3] ?? 0) - centres[p * 3]!) ** 2 + ((home?.[i * 3 + 1] ?? 0) - centres[p * 3 + 1]!) ** 2;
+  }
+  const shown: number[] = [];
+  for (let p = 0; p < projects; p++) if (count[p]! > 0) shown.push(p);
+  const band = 0.14;
+  const packed = shelfPack(
+    shown.map((p) => Math.sqrt(count[p]!)),
+    box,
+    { gap: 0.1, band, align: 'center' },
+  );
+  const islands = shown.map((p, k): Island => {
+    const radius = Math.sqrt(count[p]!) * packed.scale;
+    const rms = Math.sqrt(spread[p]! / count[p]!);
+    // Half the radius is the typical distance from the centre, which leaves room for the long tail.
+    return { project: p, count: count[p]!, x: packed.x[k]!, y: packed.y[k]!, radius, zoom: rms > 1e-9 ? (0.5 * radius) / rms : 0 };
+  });
+  return { islands, centres, shelves: packed.shelves, band };
+}
+
+/**
+ * How big each project is and what is in it: every project becomes an island of its own, largest
+ * first, and inside it the particles keep the shape they have in the map. An island's area
+ * follows its number of chunks.
+ */
+export function arrangeProjects(input: ArrangeInput, aspect: number): Arrangement {
+  const { n, project, projectNames, home } = input;
+  const box = boxFor(aspect);
+  const { islands, centres, shelves, band } = projectIslands(input, aspect);
+  const byProject = new Map(islands.map((island) => [island.project, island]));
+  const targets = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const island = byProject.get(project[i]!);
+    if (!island) continue;
+    const p = island.project;
+    let dx = ((home?.[i * 3] ?? 0) - centres[p * 3]!) * island.zoom;
+    let dy = ((home?.[i * 3 + 1] ?? 0) - centres[p * 3 + 1]!) * island.zoom;
+    const dz = ((home?.[i * 3 + 2] ?? 0) - centres[p * 3 + 2]!) * island.zoom * ISLAND_DEPTH;
+    // A straggler far from its project in the map is brought to the island's shore, not left in a neighbour's.
+    const d = Math.hypot(dx, dy);
+    const shore = island.radius * 0.97;
+    if (d > shore) {
+      dx *= shore / d;
+      dy *= shore / d;
+    }
+    targets[i * 3] = island.x + dx;
+    targets[i * 3 + 1] = island.y + dy;
+    targets[i * 3 + 2] = Math.max(-island.radius * 0.5, Math.min(island.radius * 0.5, dz));
+  }
+
+  const marks: Mark[] = [];
+  const lines: number[] = [];
+  for (const shelf of shelves) {
+    for (let k = shelf.first; k < shelf.first + shelf.count; k++) {
+      const island = islands[k]!;
+      marks.push({
+        text: projectNames[island.project] ?? 'no project',
+        note: island.count.toLocaleString('en-US'),
+        at: [island.x, shelf.y - band * 0.5, 0],
+        kind: 'name',
+        anchor: 'middle',
+        project: island.project,
+      });
+      ring(island.x, island.y, island.radius, lines);
+    }
+  }
+  return { targets, box, pitch: 0, faceOn: true, marks, lines: Float32Array.from(lines) };
+}
+
 /** One line under the tabs saying what the current arrangement shows. */
 export function arrangeNote(name: ArrangeName, input: ArrangeInput): string {
+  if (name === 'projects') return 'one island per project, largest first. Its area is its number of chunks, and inside it keeps its shape from the map.';
   if (name === 'timeline') {
     const per = timeBins(input.ts).binSeconds / WEEK;
     return `by date, left to right. One lane per project, and each bar is ${per === 1 ? 'a week' : `${per} weeks`}.`;

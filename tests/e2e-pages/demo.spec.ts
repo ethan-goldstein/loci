@@ -211,7 +211,7 @@ test('project filter and timeline work without a server', async ({ page }) => {
   await expect.poll(async () => Number(await page.locator(stage).getAttribute('data-reveal'))).toBeLessThan(0.3);
 });
 
-test('arrange by: the timeline is laid out in the page, with no server', async ({ page }) => {
+test('arrange by: the timeline and the islands are laid out in the page, with no server', async ({ page }) => {
   test.slow(); // a glide there and back on a software renderer
   const w = watch(page);
   await readyPastIntro(page);
@@ -226,6 +226,13 @@ test('arrange by: the timeline is laid out in the page, with no server', async (
   await expect
     .poll(async () => ((await canvas.getAttribute('data-sample')) ?? '').split(',').map(Number).filter((_, i) => i % 4 === 2).every((z) => Math.abs(z) < 1e-3), { timeout: 30_000 })
     .toBe(true);
+  // One island per project, each named with its count.
+  await page.keyboard.press('3');
+  await expect(canvas).toHaveAttribute('data-arrange', 'projects');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#arrange-note')).toContainText('island');
+  await expect(page.locator('#marks button.mark-name')).toHaveCount(6);
+  await expect(page.locator('#marks .mark-note').first()).toHaveText(/^[\d,]+$/);
   await page.keyboard.press('1');
   await expect(canvas).toHaveAttribute('data-arrange', 'map');
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
@@ -263,6 +270,12 @@ test('fits a phone screen', async ({ page }) => {
   const [halfW, halfH] = (await page.locator(stage).getAttribute('data-extent'))!.split(',').map(Number) as [number, number];
   expect(halfH).toBeGreaterThan(halfW);
   // Lane names are the way to pick a project on a phone, where the legend is hidden: all six are on screen.
+  await expect.poll(async () => page.locator('#marks button.mark-name').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBe(6);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  // The islands fit too, every name on screen.
+  await page.locator('#arrange-modes button[data-arrange="projects"]').click();
+  await expect(page.locator(stage)).toHaveAttribute('data-arrange', 'projects');
+  await expect(page.locator(stage)).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
   await expect.poll(async () => page.locator('#marks button.mark-name').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBe(6);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 

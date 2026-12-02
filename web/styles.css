@@ -486,6 +486,12 @@ button.mark-name[aria-pressed='true'] {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
+.mark-note {
+  margin-left: 8px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* A tick is a quiet scale label: muted, and nothing behind it. */
 .mark-tick {
   padding: 0 2px;

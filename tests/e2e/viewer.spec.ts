@@ -233,6 +233,90 @@ test('arrange by: reduced motion jumps instead of gliding, and the tour borrows 
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('loci.view') ?? '{}').arrange)).toBe('timeline');
 });
 
+test('arrange by: each project becomes an island of its own', async ({ page }) => {
+  test.slow(); // a glide and two page loads on a software renderer
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const canvas = page.locator(stage);
+  await page.keyboard.press('3');
+  await expect(canvas).toHaveAttribute('data-arrange', 'projects');
+  await expect(page.locator(tab('projects'))).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#arrange-note')).toContainText('island');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#labels')).toBeHidden();
+
+  // Every particle has arrived where the arrangement put it, and the islands keep to themselves.
+  const seen = await page.evaluate(() => {
+    type Hook = { cloud: { n: number; positions: Float32Array }; meta: ArrayLike<number>; view: () => { shape: { targets: Float32Array } | null } };
+    const { cloud, meta, view } = (window as unknown as { __loci: Hook }).__loci;
+    const targets = view().shape!.targets;
+    const p = cloud.positions;
+    let off = 0;
+    let depth = 0;
+    const sum = new Map<number, { x: number; y: number; n: number; r: number }>();
+    for (let i = 0; i < cloud.n; i++) {
+      for (let k = 0; k < 3; k++) off = Math.max(off, Math.abs(p[i * 4 + k]! - targets[i * 3 + k]!));
+      depth = Math.max(depth, Math.abs(p[i * 4 + 2]!));
+      const s = sum.get(meta[i * 3 + 1]!) ?? { x: 0, y: 0, n: 0, r: 0 };
+      s.x += p[i * 4]!;
+      s.y += p[i * 4 + 1]!;
+      s.n++;
+      sum.set(meta[i * 3 + 1]!, s);
+    }
+    for (const s of sum.values()) {
+      s.x /= s.n;
+      s.y /= s.n;
+    }
+    // How far the typical chunk of a project is from that project's middle.
+    for (let i = 0; i < cloud.n; i++) {
+      const s = sum.get(meta[i * 3 + 1]!)!;
+      s.r += (p[i * 4]! - s.x) ** 2 + (p[i * 4 + 1]! - s.y) ** 2;
+    }
+    const islands = [...sum.values()].map((s) => ({ x: s.x, y: s.y, n: s.n, r: Math.sqrt(s.r / s.n) }));
+    let nearest = Infinity;
+    for (let a = 0; a < islands.length; a++) for (let b = 0; b < a; b++) nearest = Math.min(nearest, Math.hypot(islands[a]!.x - islands[b]!.x, islands[a]!.y - islands[b]!.y) / (islands[a]!.r + islands[b]!.r));
+    return { off, depth, count: islands.length, nearest };
+  });
+  expect(seen.off).toBeLessThan(1e-3);
+  expect(seen.count).toBe(6);
+  // Two islands' middles are further apart than their chunks reach: nothing is mixed.
+  expect(seen.nearest).toBeGreaterThan(1.5);
+  // Unlike the timeline this is still a cloud with some depth, inside the box the page reports.
+  expect(seen.depth).toBeGreaterThan(0.01);
+  const [halfW, halfH] = (await canvas.getAttribute('data-extent'))!.split(',').map(Number) as [number, number];
+  const box = await spread(page);
+  expect(box.maxX).toBeLessThanOrEqual(halfW + 1e-3);
+  expect(box.maxY).toBeLessThanOrEqual(halfH + 1e-3);
+
+  // One name per island, with its count, matching the legend. Text only.
+  const names = page.locator('#marks button.mark-name');
+  await expect(names).toHaveCount(6);
+  await expect.poll(async () => names.evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5).length), { timeout: 20_000 }).toBe(6);
+  await expect(names.first()).toHaveText(/^garden\s*1,065$/);
+  await expect(page.locator('#marks .mark-note')).toHaveCount(6);
+  expect(await page.locator('#marks').evaluate((el) => el.querySelectorAll('*:not(button):not(span)').length)).toBe(0);
+  // A name is its project: clicking it shows that island alone.
+  await names.nth(1).click();
+  await expect(names.nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#legend button').nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await names.nth(1).click();
+  await expect(page.locator('#legend button').nth(1)).toHaveAttribute('aria-pressed', 'false');
+
+  // Remembered across a reload, and the address can ask for it.
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'projects');
+  await page.keyboard.press('1');
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await page.goto('/?debug#view=projects');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'projects');
+  await expect(names).toHaveCount(6);
+  expect(errors).toEqual([]);
+});
+
 test('the activity chart shows weekly counts, a tooltip and moves the time slider', async ({ page }) => {
   await ready(page);
   const chart = page.locator('#activity');

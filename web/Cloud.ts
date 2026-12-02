@@ -278,10 +278,14 @@ export class Cloud {
   private glideSeconds = 1.1;
   /** Whether this glide has drawn a frame yet. Until then the second target holds stale positions. */
   private glideDrawn = false;
-  /** 0 in the map, 1 in an exact arrangement, in between during a glide. */
+  /** 0 when drawn as the map is, 1 when drawn as rows and columns, in between during a glide. */
   private flat = 0;
   private flatFrom = 0;
   private flatTo = 0;
+  /** 0 in the map, 1 in any other arrangement, in between during a glide. */
+  private apart = 0;
+  private apartFrom = 0;
+  private apartTo = 0;
   private exposeFrom = 1;
   private exposeTo = 1;
   private sizeFrom = 1;
@@ -626,7 +630,8 @@ export class Cloud {
    * Lays the particles out some other way, or (with null) hands them back to the map.
    *
    * `targets` holds n * 3 numbers. `seconds` is how long the glide takes; 0 jumps. `pitch` is the
-   * gap between neighbouring points in the new arrangement.
+   * gap between neighbouring points when the new arrangement is rows and columns; leave it out
+   * or pass 0 for a shape that is a cloud, which is drawn as the map is.
    */
   setArrangement(targets: Float32Array | null, opts: { seconds?: number; pitch?: number } = {}): void {
     if (targets) {
@@ -644,11 +649,14 @@ export class Cloud {
     this.glideDrawn = false;
     this.glideSeconds = Math.max(1e-3, seconds);
     this.glideT = seconds > 0 ? 0 : 1;
+    const grid = targets !== null && (opts.pitch ?? 0) > 0;
     this.flatFrom = this.flat;
-    this.flatTo = targets ? 1 : 0;
+    this.flatTo = grid ? 1 : 0;
+    this.apartFrom = this.apart;
+    this.apartTo = targets ? 1 : 0;
     this.exposeFrom = this.pointMaterial.uniforms.uFlatExpose!.value as number;
     this.sizeFrom = this.pointMaterial.uniforms.uFlatSize!.value as number;
-    if (targets) {
+    if (grid) {
       const fill = (opts.pitch ?? this.flatReference) / this.flatReference;
       this.sizeTo = Math.min(3, Math.max(0.75, fill));
       // Where the points could not shrink to fit, they overlap: take the light out by the area they share.
@@ -705,13 +713,13 @@ export class Cloud {
   }
 
   /**
-   * How strongly dust and edges are drawn: fully in the map, not at all in an exact arrangement.
+   * How strongly dust and edges are drawn: fully in the map, not at all in any other arrangement.
    * Both describe the map (dust scatters around a point, an edge joins neighbours in meaning), and
-   * over rows and columns they would only be noise. They are gone early in a glide away from the
-   * map and return late in a glide back.
+   * anywhere else they would only be noise. They are gone early in a glide away from the map and
+   * return late in a glide back.
    */
   private get layer(): number {
-    return Math.min(1, Math.max(0, 1 - this.flat * 2.5));
+    return Math.min(1, Math.max(0, 1 - this.apart * 2.5));
   }
 
   /** Marks particles to glow (search hits = 1, nodes the search walked through = a fraction). */
@@ -752,13 +760,14 @@ export class Cloud {
       step(this.rtA, this.rtB);
       this.glideDrawn = true;
       this.flat = this.flatFrom + (this.flatTo - this.flatFrom) * this.glideT;
+      this.apart = this.apartFrom + (this.apartTo - this.apartFrom) * this.glideT;
       this.pointMaterial.uniforms.uFlatExpose!.value = this.exposeFrom + (this.exposeTo - this.exposeFrom) * this.glideT;
       this.pointMaterial.uniforms.uFlatSize!.value = this.sizeFrom + (this.sizeTo - this.sizeFrom) * this.glideT;
       if (this.glideT >= 1) {
         // Arrived: what was just drawn is the new state.
         [this.rtA, this.rtB] = [this.rtB, this.rtA];
         sim.uTween!.value = -1;
-        this.state = this.flatTo > 0 ? 'hold' : 'forces';
+        this.state = this.apartTo > 0 ? 'hold' : 'forces';
         // Back in the map the forces take over, with enough energy to relax into place.
         if (this.state === 'forces') this.alpha = 0.3;
         this.readbackPending = true;

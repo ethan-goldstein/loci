@@ -103,6 +103,12 @@ export class Marks {
       el.className = `mark mark-${mark.kind}`;
       el.dataset.anchor = mark.anchor;
       el.textContent = mark.text;
+      if (mark.note) {
+        const note = document.createElement('span');
+        note.className = 'mark-note';
+        note.textContent = mark.note;
+        el.append(note);
+      }
       this.root.append(el);
       this.entries.push({ mark, el, at: new THREE.Vector3(...mark.at), w: 0, h: 0, shown: false });
     }
