@@ -12,11 +12,11 @@
  */
 
 /** Every arrangement the viewer offers, in the order of its tabs and of the keys 1 to 9. */
-export const ARRANGE = ['map', 'timeline', 'projects'] as const;
+export const ARRANGE = ['map', 'timeline', 'projects', 'sessions'] as const;
 export type ArrangeName = (typeof ARRANGE)[number];
 
 /** The ones that can be remembered or asked for in the address: they need nothing selected. */
-export const SAVED_ARRANGE = ['map', 'timeline', 'projects'] as const;
+export const SAVED_ARRANGE = ['map', 'timeline', 'projects', 'sessions'] as const;
 export type SavedArrange = (typeof SAVED_ARRANGE)[number];
 
 export function isArrange(value: unknown): value is ArrangeName {
@@ -75,6 +75,8 @@ export interface ArrangeInput {
   projectNames: readonly string[];
   /** Where each particle rests in the map: n * 3 numbers. Needed by arrangements that keep the map's shapes. */
   home?: ArrayLike<number>;
+  /** Which conversation each particle belongs to. Without it the whole history counts as one. */
+  session?: ArrayLike<number>;
 }
 
 /** The box an arrangement fills on a screen whose free area is `aspect` times as wide as tall. */
@@ -247,6 +249,8 @@ export interface Shelf {
   count: number;
   /** The height of the line the discs stand on. */
   y: number;
+  /** How tall the shelf is: the room its largest disc takes. */
+  height: number;
 }
 
 export interface Packed {
@@ -330,7 +334,7 @@ export function shelfPack(radii: ArrayLike<number>, box: Box, opts: PackOptions)
       y[i] = shelf + Math.max(radii[i]!, 1e-9) * scale;
       left += wide(i) * scale;
     }
-    shelves.push({ first: row.first, count: row.count, y: shelf });
+    shelves.push({ first: row.first, count: row.count, y: shelf, height: row.h * scale });
     top = shelf - band;
   }
   return { x, y, scale, shelves };
@@ -451,8 +455,109 @@ export function arrangeProjects(input: ArrangeInput, aspect: number): Arrangemen
   return { targets, box, pitch: 0, faceOn: true, marks, lines: Float32Array.from(lines) };
 }
 
+// ---- sessions ---------------------------------------------------------------------------------
+
+/** The angle between one seed and the next in a sunflower head: no two seeds line up. */
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+export interface SessionDiscs {
+  /** Conversations in the order they began. `first` is the particle that opens each one. */
+  first: Uint32Array;
+  count: Uint32Array;
+  /** For each particle: its conversation's place in that order, and its own place in the conversation. */
+  discOf: Uint32Array;
+  seat: Uint32Array;
+}
+
+/** Groups the particles into conversations, in the order the conversations began. */
+export function sessionDiscs(input: ArrangeInput): SessionDiscs {
+  const { n, session } = input;
+  const place = new Map<number, number>();
+  const first: number[] = [];
+  const count: number[] = [];
+  const discOf = new Uint32Array(n);
+  const seat = new Uint32Array(n);
+  // Particles are in time order, so the first one seen from a conversation is where it began.
+  for (let i = 0; i < n; i++) {
+    const id = session?.[i] ?? 0;
+    let d = place.get(id);
+    if (d === undefined) {
+      d = first.length;
+      place.set(id, d);
+      first.push(i);
+      count.push(0);
+    }
+    discOf[i] = d;
+    seat[i] = count[d]!;
+    count[d] = count[d]! + 1;
+  }
+  return { first: Uint32Array.from(first), count: Uint32Array.from(count), discOf, seat };
+}
+
+/** A day as a row is dated: the month and the day, with the year where a new year starts. */
+function dayLabel(t: number, withYear: boolean): string {
+  const d = new Date(t * 1000);
+  const day = `${MONTHS[d.getUTCMonth()]!} ${d.getUTCDate()}`;
+  return withYear ? `${day}, ${d.getUTCFullYear()}` : day;
+}
+
+/**
+ * Where the long conversations are: every conversation is a disc of its own chunks, and the discs
+ * stand in rows in the order the conversations began, like words on a page. A disc is filled from
+ * its centre outward in the order things were said, and each chunk takes the same room, so a
+ * disc's area is the conversation's length. Each row is dated at its left end.
+ */
+export function arrangeSessions(input: ArrangeInput, aspect: number): Arrangement {
+  const { n, ts } = input;
+  const box = boxFor(aspect);
+  const discs = sessionDiscs(input);
+  const many = discs.count.length;
+  // Room at the left for the dates. A narrow screen gives each unit fewer pixels, so it needs more.
+  const gutter = aspect < 1 ? 0.5 : 0.4;
+  const gap = 0.16;
+  const radii = Float64Array.from(discs.count, (c) => Math.sqrt(c));
+  const packed = shelfPack(radii, { halfW: box.halfW - gutter / 2, halfH: box.halfH }, { gap, band: 0, align: 'start' });
+  const shift = gutter / 2;
+  const step = packed.scale;
+
+  const targets = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const d = discOf(discs, i);
+    const k = discs.seat[i]!;
+    const r = step * Math.sqrt(k + 0.5);
+    targets[i * 3] = packed.x[d]! + shift + r * Math.cos(k * GOLDEN_ANGLE);
+    targets[i * 3 + 1] = packed.y[d]! + r * Math.sin(k * GOLDEN_ANGLE);
+  }
+
+  const marks: Mark[] = [];
+  const lines: number[] = [];
+  let year = NaN;
+  for (const shelf of packed.shelves) {
+    const lead = shelf.first;
+    const last = shelf.first + shelf.count - 1;
+    const left = packed.x[lead]! + shift - radii[lead]! * step * (1 + gap);
+    const right = packed.x[last]! + shift + radii[last]! * step * (1 + gap);
+    const began = ts[discs.first[lead]!] ?? 0;
+    const y = new Date(began * 1000).getUTCFullYear();
+    // Beside the middle of its row's first disc, so it cannot be read as the row below's.
+    marks.push({ text: dayLabel(began, y !== year), at: [left - 0.04, packed.y[lead]!, 0], kind: 'tick', anchor: 'end' });
+    year = y;
+    lines.push(left, shelf.y, 0, right, shelf.y, 0);
+  }
+  // Each seed of a sunflower head has the same room, a circle of radius `step`; neighbours are about this far apart.
+  return { targets, box, pitch: many > 0 ? step * Math.sqrt(Math.PI) : 0.05, faceOn: true, marks, lines: Float32Array.from(lines) };
+}
+
+const discOf = (discs: SessionDiscs, particle: number): number => discs.discOf[particle]!;
+
 /** One line under the tabs saying what the current arrangement shows. */
 export function arrangeNote(name: ArrangeName, input: ArrangeInput): string {
+  if (name === 'sessions') {
+    const { count } = sessionDiscs(input);
+    const longest = count.reduce((a, c) => Math.max(a, c), 0);
+    const talks = count.length === 1 ? '1 conversation' : `${count.length.toLocaleString('en-US')} conversations`;
+    return `one disc per conversation, in the order they began, filled from the centre out. Its area is its length. ${talks}, the longest ${longest.toLocaleString('en-US')} chunks.`;
+  }
   if (name === 'projects') return 'one island per project, largest first. Its area is its number of chunks, and inside it keeps its shape from the map.';
   if (name === 'timeline') {
     const per = timeBins(input.ts).binSeconds / WEEK;

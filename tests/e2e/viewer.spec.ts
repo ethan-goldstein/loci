@@ -317,6 +317,65 @@ test('arrange by: each project becomes an island of its own', async ({ page }) =
   expect(errors).toEqual([]);
 });
 
+test('arrange by: each conversation becomes a disc, in the order they began', async ({ page }) => {
+  test.slow(); // a glide and a page load on a software renderer
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const canvas = page.locator(stage);
+  await page.locator(tab('sessions')).click();
+  await expect(canvas).toHaveAttribute('data-arrange', 'sessions');
+  await expect(page.locator(tab('sessions'))).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#arrange-note')).toContainText('378 conversations');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+
+  // Flat, inside the box, and every particle where the arrangement put it.
+  const [halfW, halfH] = (await canvas.getAttribute('data-extent'))!.split(',').map(Number) as [number, number];
+  const flat = await spread(page);
+  expect(flat.maxZ).toBeLessThan(1e-3);
+  expect(flat.maxX).toBeLessThanOrEqual(halfW + 1e-3);
+  expect(flat.maxY).toBeLessThanOrEqual(halfH + 1e-3);
+  // The first conversation is top left and the last one is on the bottom row.
+  const ends = await page.evaluate(() => {
+    const { cloud } = (window as unknown as { __loci: { cloud: { n: number; positions: Float32Array } } }).__loci;
+    const p = cloud.positions;
+    let lowest = Infinity;
+    let highest = -Infinity;
+    for (let i = 0; i < cloud.n; i++) {
+      lowest = Math.min(lowest, p[i * 4 + 1]!);
+      highest = Math.max(highest, p[i * 4 + 1]!);
+    }
+    return { firstX: p[0]!, firstY: p[1]!, lastY: p[(cloud.n - 1) * 4 + 1]!, lowest, highest };
+  });
+  expect(ends.firstX).toBeLessThan(0);
+  expect(ends.highest - ends.firstY).toBeLessThan((ends.highest - ends.lowest) * 0.1);
+  expect(ends.lastY - ends.lowest).toBeLessThan((ends.highest - ends.lowest) * 0.1);
+
+  // Rows are dated, the year named once. Dates are text, not buttons: a row is not a project.
+  const dates = page.locator('#marks .mark-tick');
+  expect(await dates.count()).toBeGreaterThan(5);
+  await expect(dates.first()).toHaveText(/^Jan \d+, 2026$/);
+  expect((await dates.allTextContents()).filter((t) => /\d{4}/.test(t))).toHaveLength(1);
+  await expect(page.locator('#marks button')).toHaveCount(0);
+  await expect.poll(async () => dates.evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5).length), { timeout: 20_000 }).toBeGreaterThan(5);
+
+  // A chunk can still be found and opened here.
+  await page.locator('#q').fill('sourdough starter');
+  await page.locator('#q').press('Enter');
+  await expect(page.locator('#results-list li')).toHaveCount(12);
+  await page.keyboard.press('Escape');
+
+  // Remembered, and the key 4 is its shortcut.
+  await page.keyboard.press('1');
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await page.keyboard.press('4');
+  await expect(canvas).toHaveAttribute('data-arrange', 'sessions');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'sessions');
+  expect(errors).toEqual([]);
+});
+
 test('the activity chart shows weekly counts, a tooltip and moves the time slider', async ({ page }) => {
   await ready(page);
   const chart = page.locator('#activity');

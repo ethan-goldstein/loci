@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeNote, arrangeProjects, arrangeTimeline, binOf, boxFor, calendarTicks, isArrange, isSavedArrange, laneCount, projectIslands, shelfPack, timeBins } from '../../web/arrange.ts';
+import { ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeNote, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
 import type { ArrangeInput, Arrangement } from '../../web/arrange.ts';
 
 const DAY = 24 * 3600;
@@ -65,7 +65,7 @@ describe('the names of the arrangements', () => {
   });
 
   it('accepts only its own names', () => {
-    for (const name of ['map', 'timeline', 'projects']) {
+    for (const name of ['map', 'timeline', 'projects', 'sessions']) {
       expect(isArrange(name)).toBe(true);
       expect(isSavedArrange(name)).toBe(true);
     }
@@ -479,8 +479,163 @@ describe('the projects arrangement', () => {
   });
 });
 
+/**
+ * The same history cut into conversations. Lengths are very uneven, as real ones are: most are a
+ * few chunks, a few run to hundreds. Conversations overlap in time, so their chunks interleave.
+ */
+function talked(input: ArrangeInput, sessions: number, seed = 5): ArrangeInput {
+  const rand = rng(seed);
+  const weight = Array.from({ length: sessions }, () => 0.02 + rand() ** 6);
+  const raw = Array.from({ length: input.n }, (_, i) => {
+    // At any moment a handful of conversations are open, and the heavy ones get most of the chunks.
+    const newest = Math.min(sessions - 1, Math.floor((i / Math.max(1, input.n)) * sessions));
+    const oldest = Math.max(0, newest - 5);
+    let total = 0;
+    for (let s = oldest; s <= newest; s++) total += weight[s]!;
+    let pick = rand() * total;
+    for (let s = oldest; s <= newest; s++) {
+      pick -= weight[s]!;
+      if (pick <= 0) return s;
+    }
+    return newest;
+  });
+  // Number them in order of first appearance, as the viewer's data does.
+  const seen = new Map<number, number>();
+  const session = Uint32Array.from(raw, (s) => {
+    if (!seen.has(s)) seen.set(s, seen.size);
+    return seen.get(s)!;
+  });
+  return { ...input, session };
+}
+
+describe('the sessions arrangement', () => {
+  const input = talked(history(6000, 200, 5), 240);
+  const a = arrangeSessions(input, 1.6);
+  const discs = sessionDiscs(input);
+  const centres = () => {
+    // A disc's own centre is not in the arrangement; recover it from its first chunk and the rule for seat 0.
+    const step = a.pitch / Math.sqrt(Math.PI);
+    return Array.from(discs.first, (i) => [point(a, i)[0] - step * Math.sqrt(0.5), point(a, i)[1]] as const);
+  };
+
+  it('groups chunks into conversations in the order they began', () => {
+    expect(discs.count.reduce((x, c) => x + c, 0)).toBe(input.n);
+    for (let d = 1; d < discs.first.length; d++) expect(discs.first[d]!).toBeGreaterThan(discs.first[d - 1]!);
+    // Inside a conversation the seats count up in the order things were said.
+    const next = new Uint32Array(discs.count.length);
+    for (let i = 0; i < input.n; i++) expect(discs.seat[i]).toBe(next[discs.discOf[i]!]!++);
+    // The fixture is as uneven as it claims.
+    const sorted = [...discs.count].sort((x, y) => x - y);
+    expect(sorted.at(-1)!).toBeGreaterThan(sorted[Math.floor(sorted.length / 2)]! * 10);
+  });
+
+  it('is flat, finite, inside its box and the same every time', () => {
+    expectInsideBox(a, input.n);
+    for (let i = 0; i < input.n; i++) expect(point(a, i)[2]).toBe(0);
+    expect(arrangeSessions(input, 1.6).targets).toEqual(a.targets);
+    expect(a.faceOn).toBe(true);
+    expect(a.pitch).toBeGreaterThan(0);
+  });
+
+  it('gives every chunk the same room, so a disc\'s area is its conversation\'s length', () => {
+    const step = a.pitch / Math.sqrt(Math.PI);
+    const c = centres();
+    for (let i = 0; i < input.n; i += 7) {
+      const d = discs.discOf[i]!;
+      const r = Math.hypot(point(a, i)[0] - c[d]![0], point(a, i)[1] - c[d]![1]);
+      // Seat k sits at step * sqrt(k + 0.5): the disc out to seat k holds k chunks.
+      expect(r).toBeCloseTo(step * Math.sqrt(discs.seat[i]! + 0.5), 5);
+      expect(r).toBeLessThan(step * Math.sqrt(discs.count[d]!));
+    }
+    // No two chunks of one conversation share a spot, even in the longest.
+    const longest = discs.count.indexOf(Math.max(...discs.count));
+    const spots = new Set<string>();
+    for (let i = 0; i < input.n; i++) if (discs.discOf[i] === longest) spots.add(`${point(a, i)[0].toFixed(5)},${point(a, i)[1].toFixed(5)}`);
+    expect(spots.size).toBe(discs.count[longest]);
+  });
+
+  it('fills a disc from the centre outward in the order things were said', () => {
+    const c = centres();
+    const last = new Float64Array(discs.count.length).fill(-1);
+    for (let i = 0; i < input.n; i++) {
+      const d = discs.discOf[i]!;
+      const r = Math.hypot(point(a, i)[0] - c[d]![0], point(a, i)[1] - c[d]![1]);
+      expect(r).toBeGreaterThan(last[d]!);
+      last[d] = r;
+    }
+  });
+
+  it('keeps the discs apart and in reading order by date', () => {
+    const step = a.pitch / Math.sqrt(Math.PI);
+    const c = centres();
+    const radius = (d: number) => step * Math.sqrt(discs.count[d]!);
+    for (let d = 0; d < c.length; d++) {
+      for (let e = 0; e < d; e++) expect(Math.hypot(c[d]![0] - c[e]![0], c[d]![1] - c[e]![1])).toBeGreaterThan(radius(d) + radius(e));
+    }
+    // Along a row a later conversation is further right; a new row starts lower and back at the left.
+    let rows = 1;
+    for (let d = 1; d < c.length; d++) {
+      const sameRow = Math.abs(c[d]![1] - radius(d) - (c[d - 1]![1] - radius(d - 1))) < 1e-6;
+      if (sameRow) expect(c[d]![0]).toBeGreaterThan(c[d - 1]![0]);
+      else {
+        rows++;
+        expect(c[d]![1] - radius(d)).toBeLessThan(c[d - 1]![1] - radius(d - 1));
+        expect(c[d]![0]).toBeLessThan(c[d - 1]![0]);
+      }
+    }
+    expect(rows).toBeGreaterThan(2);
+    expect(a.lines.length).toBe(rows * 6);
+    expect(a.marks).toHaveLength(rows);
+  });
+
+  it('dates every row at its left end, naming the year once', () => {
+    const texts = a.marks.map((m) => m.text);
+    expect(texts[0]).toMatch(/^[A-Z][a-z]{2} \d{1,2}, 2026$/);
+    for (const text of texts.slice(1)) expect(text).toMatch(/^[A-Z][a-z]{2} \d{1,2}$/);
+    for (const [k, m] of a.marks.entries()) {
+      expect(m.kind).toBe('tick');
+      expect(m.anchor).toBe('end');
+      // Left of every chunk, and level with the row it dates.
+      expect(m.at[0]).toBeLessThan(Math.min(...Array.from({ length: input.n }, (_, i) => point(a, i)[0])));
+      expect(m.at[1]).toBeGreaterThan(a.lines[k * 6 + 1]!);
+      if (k > 0) expect(m.at[1]).toBeLessThan(a.marks[k - 1]!.at[1]);
+    }
+    // A history that crosses New Year names the new year where it starts.
+    const long = talked(history(3000, 500, 3), 90);
+    const years = arrangeSessions(long, 1.6).marks.map((m) => m.text).filter((t) => /\d{4}$/.test(t));
+    expect(years.map((t) => t.slice(-4))).toEqual(['2026', '2027']);
+  });
+
+  it('reshapes for a phone: more rows, nothing lost', () => {
+    const phone = arrangeSessions(input, 0.6);
+    expectInsideBox(phone, input.n);
+    expect(phone.marks.length).toBeGreaterThan(a.marks.length);
+  });
+
+  it('handles nothing, one chunk, one long conversation, and a history with no conversations marked', () => {
+    const none = arrangeSessions({ n: 0, ts: new Uint32Array(0), project: new Uint32Array(0), projectNames: [], session: new Uint32Array(0) }, 1.6);
+    expectInsideBox(none, 0);
+    expect(none.marks).toHaveLength(0);
+    expect(none.pitch).toBeGreaterThan(0);
+    const one = arrangeSessions({ ...history(1, 1, 1), session: Uint32Array.of(0) }, 1.6);
+    expectInsideBox(one, 1);
+    expect(one.marks).toHaveLength(1);
+    // Without the buffer the whole history is one conversation: one disc, still a picture.
+    const bare = arrangeSessions(history(800, 30, 2), 1.6);
+    expectInsideBox(bare, 800);
+    expect(bare.marks).toHaveLength(1);
+    // One conversation of thousands beside many of one chunk each.
+    const base = history(3000, 60, 2);
+    const lopsided = arrangeSessions({ ...base, session: Uint32Array.from({ length: 3000 }, (_, i) => (i < 200 ? i : 200)) }, 1.6);
+    expectInsideBox(lopsided, 3000);
+    expect(lopsided.pitch).toBeGreaterThan(0.005);
+  });
+});
+
 describe('the line under the tabs', () => {
   it('says what each arrangement shows, with the real bar width', () => {
+    expect(arrangeNote('sessions', talked(history(600, 30, 2), 20))).toMatch(/one disc per conversation.*\d+ conversations, the longest \d+ chunks/);
+    expect(arrangeNote('sessions', history(10, 30, 2))).toContain('1 conversation,');
     expect(arrangeNote('projects', history(10, 30, 2))).toContain('island');
     expect(arrangeNote('map', history(10, 30, 2))).toContain('meaning');
     expect(arrangeNote('timeline', history(10, 30, 2))).toContain('each bar is a week');

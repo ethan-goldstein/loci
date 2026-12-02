@@ -211,7 +211,7 @@ test('project filter and timeline work without a server', async ({ page }) => {
   await expect.poll(async () => Number(await page.locator(stage).getAttribute('data-reveal'))).toBeLessThan(0.3);
 });
 
-test('arrange by: the timeline and the islands are laid out in the page, with no server', async ({ page }) => {
+test('arrange by: every arrangement is laid out in the page, with no server', async ({ page }) => {
   test.slow(); // a glide there and back on a software renderer
   const w = watch(page);
   await readyPastIntro(page);
@@ -233,6 +233,12 @@ test('arrange by: the timeline and the islands are laid out in the page, with no
   await expect(page.locator('#arrange-note')).toContainText('island');
   await expect(page.locator('#marks button.mark-name')).toHaveCount(6);
   await expect(page.locator('#marks .mark-note').first()).toHaveText(/^[\d,]+$/);
+  // One disc per conversation, from the static session file, in dated rows.
+  await page.keyboard.press('4');
+  await expect(canvas).toHaveAttribute('data-arrange', 'sessions');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#arrange-note')).toContainText('conversations');
+  await expect(page.locator('#marks .mark-tick').first()).toHaveText(/^Jan \d+, 2026$/);
   await page.keyboard.press('1');
   await expect(canvas).toHaveAttribute('data-arrange', 'map');
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
@@ -277,6 +283,12 @@ test('fits a phone screen', async ({ page }) => {
   await expect(page.locator(stage)).toHaveAttribute('data-arrange', 'projects');
   await expect(page.locator(stage)).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
   await expect.poll(async () => page.locator('#marks button.mark-name').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBe(6);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  // So do the conversations, with their dates readable at the left edge.
+  await page.locator('#arrange-modes button[data-arrange="sessions"]').click();
+  await expect(page.locator(stage)).toHaveAttribute('data-arrange', 'sessions');
+  await expect(page.locator(stage)).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect.poll(async () => page.locator('#marks .mark-tick').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBeGreaterThan(5);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
   await page.locator('#q').fill('satellite orbit');
