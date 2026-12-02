@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,7 @@ import { buildViewerData } from './export.ts';
 import type { ViewerData } from './export.ts';
 import { shapeChunk, shapeSearch } from './shape.ts';
 import type { Describe } from './shape.ts';
+import { Settle, storeStamp } from './watch.ts';
 
 /**
  * The local viewer's server. It exists to show one person their own data on their own machine,
@@ -29,6 +31,9 @@ import type { Describe } from './shape.ts';
  *   - every parameter is validated; SQL is never built from input
  *   - static files are confined to the build directory
  *   - errors are short messages, never stack traces or paths
+ *
+ * It answers from memory, so it also watches the store's files and loads the store again when a
+ * command has changed it (see watch.ts). A server left running for weeks stays current.
  */
 
 const DIST = fileURLToPath(new URL('../../dist/', import.meta.url));
@@ -75,7 +80,33 @@ export interface ServerOptions {
   /** Extra origins allowed to call the API (the Vite dev server). */
   devOrigins?: string[];
   quiet?: boolean;
+  /** Load the store again when its files change. On, except for the demo, whose data never changes. */
+  watch?: boolean;
+  /** How often to look at the store's files, in milliseconds. */
+  pollMs?: number;
+  /** How long a change must hold still before it is loaded, in milliseconds. */
+  settleMs?: number;
 }
+
+/** One loaded copy of the store: everything a request is answered from. */
+export interface Loaded {
+  engine: Engine;
+  data: ViewerData;
+  /** The typed arrays of `data` as the bytes sent to the page. */
+  buffers: Record<string, Buffer>;
+  repeats: RepeatsView;
+  profile: ProfileView;
+  /** Changes whenever the particles do, so a page can tell that its copy is out of date. */
+  version: string;
+}
+
+/** The response header that carries `Loaded.version` on every API answer. */
+export const STORE_HEADER = 'x-loci-store';
+
+const POLL_MS = 2000;
+const SETTLE_MS = 6000;
+/** How often to try again when a changed store could not be loaded and nothing has changed since. */
+const RETRY_MS = 30_000;
 
 export interface RunningServer {
   port: number;
@@ -128,38 +159,41 @@ export function profileView(report: ProfileReport | null, engine: Engine): Profi
   return { available: true, profile: report };
 }
 
-export function createHandler(engine: Engine, data: ViewerData, port: number, opts: ServerOptions & { repeats?: RepeatsView; profile?: ProfileView } = {}) {
+export function buffersOf(data: ViewerData): Record<string, Buffer> {
+  const bytes = (a: ArrayBufferView) => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
+  return { pos: bytes(data.pos), home: bytes(data.home), knn: bytes(data.knn), meta: bytes(data.meta), sentences: bytes(data.sentences), cluster: bytes(data.cluster), level: bytes(data.level) };
+}
+
+/**
+ * `current` returns the copy of the store to answer from, or null while there is none to read.
+ * It is asked once per request, so a reload can swap the copy between requests but never under one.
+ */
+export function createHandler(current: () => Loaded | null, port: number, opts: ServerOptions = {}) {
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...(opts.devOrigins ?? [])]);
   for (const o of opts.devOrigins ?? []) hosts.add(new URL(o).host);
 
-  const buffers: Record<string, Buffer> = {
-    pos: Buffer.from(data.pos.buffer, data.pos.byteOffset, data.pos.byteLength),
-    home: Buffer.from(data.home.buffer, data.home.byteOffset, data.home.byteLength),
-    knn: Buffer.from(data.knn.buffer, data.knn.byteOffset, data.knn.byteLength),
-    meta: Buffer.from(data.meta.buffer, data.meta.byteOffset, data.meta.byteLength),
-    sentences: Buffer.from(data.sentences.buffer, data.sentences.byteOffset, data.sentences.byteLength),
-    cluster: Buffer.from(data.cluster.buffer, data.cluster.byteOffset, data.cluster.byteLength),
-    level: Buffer.from(data.level.buffer, data.level.byteOffset, data.level.byteLength),
-  };
-  const projectByIndex = data.manifest.projects;
-
-  const describe: Describe = (node, chars) => {
-    const d = engine.describe({ node, chunkId: node + 1, score: 0, sim: null, denseRank: 0, bm25Rank: 0 }, chars);
-    return { particle: data.rankOf[node]!, chunkId: d.chunkId, project: d.project, role: d.role, date: d.date, session: d.session, text: d.text };
-  };
-
-  async function api(url: URL): Promise<{ type: string; body: Buffer | string }> {
+  async function api(url: URL, live: Loaded | null): Promise<{ type: string; body: Buffer | string }> {
     const q = url.searchParams;
     const route = url.pathname.slice('/api/'.length);
     const json = (v: unknown) => ({ type: TYPES['.json']!, body: JSON.stringify(v) });
 
-    if (route === 'health') return json({ ok: true });
+    // Health says the process is up, whether or not there is a store to read.
+    if (route === 'health') return json({ ok: true, store: live !== null });
+    if (!live) throw new HttpError(503, 'The store is not readable right now. This server will load it again once it is.');
+    const { engine, data } = live;
+    const projectByIndex = data.manifest.projects;
+    const describe: Describe = (node, chars) => {
+      const d = engine.describe({ node, chunkId: node + 1, score: 0, sim: null, denseRank: 0, bm25Rank: 0 }, chars);
+      return { particle: data.rankOf[node]!, chunkId: d.chunkId, project: d.project, role: d.role, date: d.date, session: d.session, text: d.text };
+    };
+
     if (route === 'manifest') return json(data.manifest);
     if (route.startsWith('buffers/')) {
-      const buf = buffers[route.slice('buffers/'.length)];
-      if (!buf) throw new HttpError(404, 'No such buffer');
-      return { type: 'application/octet-stream', body: buf };
+      const name = route.slice('buffers/'.length);
+      // Own keys only, so a name like "constructor" is a plain 404.
+      if (!Object.hasOwn(live.buffers, name)) throw new HttpError(404, 'No such buffer');
+      return { type: 'application/octet-stream', body: live.buffers[name]! };
     }
     if (route === 'search') {
       const query = (q.get('q') ?? '').trim();
@@ -187,8 +221,8 @@ export function createHandler(engine: Engine, data: ViewerData, port: number, op
       }
       return json(shapeSearch(res, describe, data.rankOf, { ms: performance.now() - t0, mode: degraded ? 'bm25' : mode, degraded }));
     }
-    if (route === 'repeats') return json(opts.repeats ?? { available: false, reason: 'Not computed.' });
-    if (route === 'profile') return json(opts.profile ?? { available: false, reason: 'Not computed.' });
+    if (route === 'repeats') return json(live.repeats);
+    if (route === 'profile') return json(live.profile);
     if (route === 'chunk') {
       const particle = intParam(q, 'particle', -1, 0, Math.max(0, engine.n - 1));
       if (particle < 0 || !q.has('particle')) throw new HttpError(400, 'particle is required');
@@ -249,8 +283,10 @@ export function createHandler(engine: Engine, data: ViewerData, port: number, op
       if ((req.url ?? '').length > 4096) return fail(414, 'URL too long');
       const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
       if (url.pathname.startsWith('/api/')) {
-        const out = await api(url);
-        return send(200, out.type, out.body);
+        const live = current();
+        const out = await api(url, live);
+        // The page compares this with the version it loaded, and reloads itself when they differ.
+        return send(200, out.type, out.body, live ? { [STORE_HEADER]: live.version } : {});
       }
       const file = staticFile(url.pathname);
       return send(200, file.type, file.body);
@@ -262,64 +298,156 @@ export function createHandler(engine: Engine, data: ViewerData, port: number, op
   };
 }
 
+function savedReport<T>(file: string): T | null {
+  try {
+    return fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as T) : null;
+  } catch {
+    return null; // unreadable: treated as not computed
+  }
+}
+
+/** The repeats and profile reports as last saved in the private store. */
+function savedReports(cfg: Config, engine: Engine, data: ViewerData): { repeats: RepeatsView; profile: ProfileView } {
+  return {
+    repeats: repeatsView(savedReport<RepeatsReport>(path.join(cfg.home, 'repeats.json')), engine, data),
+    profile: profileView(savedReport<ProfileReport>(path.join(cfg.home, 'profile.json')), engine),
+  };
+}
+
+/** True when two engines hold the same chunks, vectors and names, so one layout serves both. */
+export function sameCorpus(a: Engine, b: Engine): boolean {
+  if (a.n !== b.n || a.dim !== b.dim || a.sessions.size !== b.sessions.size) return false;
+  if (JSON.stringify(a.projects) !== JSON.stringify(b.projects)) return false;
+  for (let i = 0; i < a.n; i++) {
+    if (a.ts[i] !== b.ts[i] || a.project[i] !== b.project[i] || a.role[i] !== b.role[i] || a.texts[i] !== b.texts[i]) return false;
+  }
+  const floats = a.n * a.dim;
+  for (let i = 0; i < floats; i++) if (a.vectors[i] !== b.vectors[i]) return false;
+  return true;
+}
+
+/**
+ * Opens the private store and prepares everything the viewer is served from.
+ *
+ * Given the copy being replaced, it first checks whether the store holds the same chunks as
+ * before. A command can touch the files without changing what is in them (`loci ingest` with
+ * nothing new to read, say). Then the layout, which is the slow part, is kept, and so is the
+ * version, so pages that are open stay valid.
+ */
+function loadStore(cfg: Config, version: () => string, prev: Loaded | null = null): Loaded {
+  const engine = Engine.open(cfg, { embedder: ollamaEmbedder(cfg.ollamaUrl, cfg.embedModel, 20_000, 0), save: true });
+  try {
+    if (prev && sameCorpus(prev.engine, engine)) return { ...prev, engine, ...savedReports(cfg, engine, prev.data) };
+    const data = buildViewerData(engine, { demo: false, model: cfg.embedModel });
+    return { engine, data, buffers: buffersOf(data), ...savedReports(cfg, engine, data), version: version() };
+  } catch (err) {
+    engine.close();
+    throw err;
+  }
+}
+
+/** Builds the invented demo corpus. Its reports are computed on the spot: fast, and no model needed. */
+async function loadDemo(version: string): Promise<Loaded> {
+  // Demo data lives in a throwaway temp directory and is rebuilt on every start.
+  const dir = path.join(os.tmpdir(), `loci-demo-${process.pid}`);
+  const demoCfg = await buildDemoStore(dir, 6000, 7, { prose: true });
+  const engine = Engine.open(demoCfg, { embedder: hashEmbedder(), save: false });
+  const data = buildViewerData(engine, { demo: true, model: demoCfg.embedModel });
+  const repeatsReport = await runRepeats(engine, { embedder: hashEmbedder() });
+  // In UTC, so the demo's profile is the same everywhere.
+  const profileReport = runProfile(engine, { timeZone: 'UTC', repeats: repeatsReport, notTyped: templatedPrompts(engine) });
+  return { engine, data, buffers: buffersOf(data), repeats: repeatsView(repeatsReport, engine, data), profile: profileView(profileReport, engine), version };
+}
+
 export async function startServer(cfg: Config, opts: ServerOptions = {}): Promise<RunningServer> {
-  let engine: Engine;
-  let model = cfg.embedModel;
-  if (opts.demo) {
-    // Demo data lives in a throwaway temp directory and is rebuilt on every start.
-    const dir = path.join(os.tmpdir(), `loci-demo-${process.pid}`);
-    const demoCfg = await buildDemoStore(dir, 6000, 7, { prose: true });
-    engine = Engine.open(demoCfg, { embedder: hashEmbedder(), save: false });
-    model = demoCfg.embedModel;
-  } else {
-    engine = Engine.open(cfg, { embedder: ollamaEmbedder(cfg.ollamaUrl, cfg.embedModel, 20_000, 0), save: true });
-  }
-  const data = buildViewerData(engine, { demo: opts.demo === true, model });
-  // Repeats: computed on the spot for the demo (fast, no model); read from the private store otherwise.
-  let repeatsReport: RepeatsReport | null = null;
-  if (opts.demo) repeatsReport = await runRepeats(engine, { embedder: hashEmbedder() });
-  else {
-    const file = path.join(cfg.home, 'repeats.json');
-    try {
-      if (fs.existsSync(file)) repeatsReport = JSON.parse(fs.readFileSync(file, 'utf8')) as RepeatsReport;
-    } catch {
-      repeatsReport = null; // unreadable: treated as not computed
-    }
-  }
-  const repeats = repeatsView(repeatsReport, engine, data);
-  // Profile: computed on the spot for the demo (in UTC, so it is the same everywhere); read from the private store otherwise.
-  let profileReport: ProfileReport | null = null;
-  if (opts.demo) profileReport = runProfile(engine, { timeZone: 'UTC', repeats: repeatsReport, notTyped: templatedPrompts(engine) });
-  else {
-    const file = path.join(cfg.home, 'profile.json');
-    try {
-      if (fs.existsSync(file)) profileReport = JSON.parse(fs.readFileSync(file, 'utf8')) as ProfileReport;
-    } catch {
-      profileReport = null; // unreadable: treated as not computed
-    }
-  }
-  const profile = profileView(profileReport, engine);
+  const say = (line: string) => {
+    if (!opts.quiet) console.log(line);
+  };
+  // A version names one loaded copy. It differs across restarts too, since the data may have.
+  const born = Date.now().toString(36);
+  let loads = 0;
+  const nextVersion = () => `${born}.${++loads}`;
+
+  // Taken before loading, so a write that lands during the load still counts as a change.
+  const stamp = storeStamp(cfg);
+  const first = opts.demo ? await loadDemo(nextVersion()) : loadStore(cfg, nextVersion);
+  let live: Loaded | null = first;
+
   const devOrigins = opts.devOrigins ?? ['http://127.0.0.1:4320', 'http://localhost:4320'];
-  const handler = createHandler(engine, data, cfg.port, { ...opts, devOrigins, repeats, profile });
-  const server = http.createServer((req, res) => void handler(req, res));
+  let handle: ReturnType<typeof createHandler> | null = null;
+  const server = http.createServer((req, res) => void handle?.(req, res));
   server.requestTimeout = 30_000;
   server.headersTimeout = 10_000;
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', (err: NodeJS.ErrnoException) => reject(new Error(err.code === 'EADDRINUSE' ? `Port ${cfg.port} is already in use. Set LOCI_PORT to another port.` : 'Could not start the server')));
-    server.listen(cfg.port, '127.0.0.1', resolve);
-  });
-  const url = `http://127.0.0.1:${cfg.port}`;
-  if (!opts.quiet) {
-    console.log(`loci: viewing ${engine.n} chunks${opts.demo ? ' (demo data)' : ''} at ${url}`);
-    if (!fs.existsSync(path.join(DIST, 'index.html'))) console.log('loci: the viewer is not built yet. Run `npm run build` first.');
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', (err: NodeJS.ErrnoException) => reject(new Error(err.code === 'EADDRINUSE' ? `Port ${cfg.port} is already in use. Set LOCI_PORT to another port.` : 'Could not start the server')));
+      server.listen(cfg.port, '127.0.0.1', resolve);
+    });
+  } catch (err) {
+    first.engine.close();
+    throw err;
   }
+  // Port 0 asks the system for a free one, so read back what was actually bound.
+  const port = (server.address() as AddressInfo).port;
+  handle = createHandler(() => live, port, { ...opts, devOrigins });
+  const url = `http://127.0.0.1:${port}`;
+  say(`loci: viewing ${first.engine.n} chunks${opts.demo ? ' (demo data)' : ''} at ${url}`);
+  if (!fs.existsSync(path.join(DIST, 'index.html'))) say('loci: the viewer is not built yet. Run `npm run build` first.');
+
+  let timer: NodeJS.Timeout | null = null;
+  if (opts.watch ?? !opts.demo) {
+    const settleMs = opts.settleMs ?? SETTLE_MS;
+    const corpus = new Settle(stamp.corpus, settleMs);
+    const reports = new Settle(stamp.reports, settleMs);
+    let lastTry = Date.now();
+    let lastProblem = '';
+    const look = () => {
+      const now = Date.now();
+      const seen = storeStamp(cfg);
+      if (corpus.due(seen.corpus, now) || (live === null && now - lastTry >= RETRY_MS)) {
+        lastTry = now;
+        // Accepted before loading: a write that lands during the load shows up at the next look.
+        corpus.accept(seen.corpus);
+        reports.accept(seen.reports);
+        const old = live;
+        try {
+          const next = loadStore(cfg, nextVersion, old);
+          live = next;
+          lastProblem = '';
+          say(next.version === old?.version ? 'loci: the store was touched but holds the same chunks' : `loci: the store changed, now viewing ${next.engine.n} chunks`);
+        } catch (err) {
+          // What is on disk no longer matches what is in memory, so stop answering from memory.
+          live = null;
+          const problem = err instanceof Error ? err.message : 'unknown error';
+          if (problem !== lastProblem) say(`loci: the store changed and cannot be loaded yet (${problem})`);
+          lastProblem = problem;
+        }
+        old?.engine.close();
+      } else if (live && reports.due(seen.reports, now)) {
+        // Same particles, so the same version: a page that is open stays valid.
+        reports.accept(seen.reports);
+        live = { ...live, ...savedReports(cfg, live.engine, live.data) };
+        say('loci: repeats and profile reports read again');
+      }
+    };
+    timer = setInterval(() => {
+      try {
+        look();
+      } catch {
+        // A failed look must never stop the server. The next one tries again.
+      }
+    }, opts.pollMs ?? POLL_MS);
+    timer.unref();
+  }
+
   return {
-    port: cfg.port,
+    port,
     url,
     close: () =>
       new Promise<void>((resolve) => {
+        if (timer) clearInterval(timer);
         server.close(() => {
-          engine.close();
+          live?.engine.close();
           resolve();
         });
         server.closeAllConnections();

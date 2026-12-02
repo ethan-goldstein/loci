@@ -61,7 +61,30 @@ export interface ChunkResponse extends Described {
 
 export type Mode = 'hybrid' | 'dense' | 'bm25' | 'recent';
 
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+/**
+ * The local server reads the store once and reloads it when a command changes it. Each loaded copy
+ * has a version, sent in this header with every answer. A particle number only means something
+ * within one copy, so an answer from a newer copy cannot be drawn on this page's particles: the
+ * page has to load again. (The public demo has no server and nothing to go stale.)
+ */
+const STORE_HEADER = 'x-loci-store';
+let storeVersion: string | null = null;
+let whenStoreChanges: (() => void) | null = null;
+
+/** Thrown in place of an answer that belongs to a newer copy of the store than this page holds. */
+export class StoreChanged extends Error {
+  constructor() {
+    super('Your history was updated. Reloading…');
+    this.name = 'StoreChanged';
+  }
+}
+
+/** Registers what to do when the server turns out to hold a newer copy of the store. */
+export function onStoreChanged(fn: () => void): void {
+  whenStoreChanges = fn;
+}
+
+async function request(url: string, signal?: AbortSignal): Promise<Response> {
   const res = await fetch(url, { signal, credentials: 'omit', cache: 'no-store' });
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
@@ -73,13 +96,26 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
     }
     throw new Error(message);
   }
-  return (await res.json()) as T;
+  const version = res.headers.get(STORE_HEADER);
+  if (storeVersion !== null && version !== null && version !== storeVersion) {
+    whenStoreChanges?.();
+    throw new StoreChanged();
+  }
+  return res;
 }
 
-async function getBuffer(name: string): Promise<ArrayBuffer> {
-  const res = await fetch(`/api/buffers/${name}`, { credentials: 'omit', cache: 'no-store' });
-  if (!res.ok) throw new Error(`Could not load ${name} (${res.status})`);
-  return res.arrayBuffer();
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  return (await (await request(url, signal)).json()) as T;
+}
+
+/** Asks the server whether its copy of the store is still the one this page loaded. Never throws. */
+export async function checkStore(): Promise<void> {
+  if (provider || storeVersion === null) return;
+  try {
+    await request('/api/health');
+  } catch {
+    // Offline, or stale: a stale answer has already called the handler.
+  }
 }
 
 export interface Corpus {
@@ -102,26 +138,30 @@ export async function loadCorpus(): Promise<Corpus> {
   return checked(provider ? await (await provider).loadCorpus() : await loadFromServer());
 }
 
-async function loadFromServer(): Promise<Corpus> {
-  const [manifest, pos, home, knn, meta, sentences, cluster, level] = await Promise.all([
-    getJson<Manifest>('/api/manifest'),
-    getBuffer('pos'),
-    getBuffer('home'),
-    getBuffer('knn'),
-    getBuffer('meta'),
-    getBuffer('sentences'),
-    getBuffer('cluster'),
-    getBuffer('level'),
-  ]);
+const BUFFERS = ['pos', 'home', 'knn', 'meta', 'sentences', 'cluster', 'level'] as const;
+
+async function loadFromServer(attempt = 0): Promise<Corpus> {
+  storeVersion = null; // nothing is loaded yet, so nothing can be stale
+  const [first, ...rest] = await Promise.all([request('/api/manifest'), ...BUFFERS.map((name) => request(`/api/buffers/${name}`))]);
+  const responses = [first!, ...rest];
+  // Eight requests, and the server may have swapped in a new copy between two of them.
+  const versions = new Set(responses.map((r) => r.headers.get(STORE_HEADER)));
+  if (versions.size > 1) {
+    if (attempt < 2) return loadFromServer(attempt + 1);
+    throw new Error('The store kept changing while it loaded. Reload the page in a moment.');
+  }
+  const manifest = (await first!.json()) as Manifest;
+  const [pos, home, knn, meta, sentences, cluster, level] = await Promise.all(rest.map((r) => r.arrayBuffer()));
+  storeVersion = first!.headers.get(STORE_HEADER);
   return {
     manifest,
-    pos: new Float32Array(pos),
-    home: new Float32Array(home),
-    knn: new Uint32Array(knn),
-    meta: new Uint32Array(meta),
-    sentences: new Uint8Array(sentences),
-    cluster: new Uint8Array(cluster),
-    level: new Uint8Array(level),
+    pos: new Float32Array(pos!),
+    home: new Float32Array(home!),
+    knn: new Uint32Array(knn!),
+    meta: new Uint32Array(meta!),
+    sentences: new Uint8Array(sentences!),
+    cluster: new Uint8Array(cluster!),
+    level: new Uint8Array(level!),
   };
 }
 

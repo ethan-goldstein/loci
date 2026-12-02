@@ -116,6 +116,8 @@ node src/cli.ts serve
 
 Then open http://127.0.0.1:4319. To try it without any private data, run `node src/cli.ts serve --demo`, which builds a store of invented text and needs no model.
 
+You can leave the server running. It watches the store's files and loads the store again a few seconds after `ingest`, `embed`, `repeats` or `profile` finishes. A page that is already open notices the next time you search or come back to its tab, and reloads itself with your search kept.
+
 ### Adding your ChatGPT history
 
 ChatGPT conversations are not on your disk; you have to ask for them. In ChatGPT, open Settings, then Data controls, then Export data, and confirm. An email arrives with a download link (it expires after 24 hours). Then:
@@ -144,7 +146,7 @@ The path can be the zip, the unzipped folder, or `conversations.json`. Only the 
 | `loci repeats` | Find what you keep telling your assistant across sessions. `--rules` prints draft standing rules, `--min-sessions`, `--z` (how strict "the same thing" is), `--json`. The full list is saved to the private store. |
 | `loci profile` | Where your sessions go: counts and durations only, no text. `--tz` sets the time zone for the weekday-and-hour pattern, `--idle` the gap that counts as time away. Saved to the private store. |
 | `loci report` | Write RESULTS.md from the last bench, eval, ab, repeats and profile. |
-| `loci serve [--demo]` | Start the viewer on 127.0.0.1. |
+| `loci serve [--demo]` | Start the viewer on 127.0.0.1. It loads the store again by itself when the store changes. |
 | `loci mcp` | Run the MCP server on stdio. |
 | `loci stats` | Corpus counts. Never prints conversation text. |
 | `loci reset --yes` | Delete the store. |
@@ -228,7 +230,7 @@ npm test
 npm run test:e2e
 ```
 
-198 unit tests and 19 end-to-end tests: 10 against the local viewer and 9 against the public demo build. The ones that matter most:
+226 unit tests and 19 end-to-end tests: 10 against the local viewer and 9 against the public demo build. The ones that matter most:
 
 - **HNSW against brute force:** recall thresholds, determinism for a seed, incremental extension producing the same graph as a one-shot build, file-format round trip, rejection of corrupt files, filtered search against a filtered oracle, and a check that every step of a recorded trace starts from a node already reached.
 - **The SIMD kernel against the TypeScript loop it replaces:** agreement at seventeen vector lengths including every remainder case, the same graph bytes with or without it, the same neighbours exactly and through the graph, and a clean fallback when WebAssembly is missing.
@@ -242,6 +244,7 @@ npm run test:e2e
 - **ChatGPT import:** conversation branches, dropped tool and system messages, zip extraction limited to the conversation JSON, and redaction of a seeded key.
 - **Gesture pipeline:** the mapper, drag-anchor and debounce tests ported from SENTINEL.
 - **A/B harness** on the synthetic store with a fake model: the memory arm never sees the held-out session or anything dated after it began, the judge receives only question, reference and answer, a planted effect is detected, and each branch of the decision rule gives the verdict it should.
+- **A store that changes under a running server:** the server waits until the files hold still, loads the new copy under a new version, keeps the version when only a saved report changed or the files were rewritten with the same chunks, stops answering from memory when the store is deleted, and recovers when it is back. The page refuses an answer that came from a newer copy than the one it drew, and gives up after three tries if the store never holds still.
 - **Public demo:** served from a sub-path with no server behind it, it must make no request to anything but its own files, compile no WebAssembly, answer every ranking mode in the page, lead its repeats with the planted habits, and fit a phone screen.
 - **Guided tour:** every card reachable by keyboard, by its dots and by a real scroll, each one lighting what it describes; it fits a phone, works with reduced motion, and leaves the viewer as it found it. A unit test checks that every result quoted on its last card appears in RESULTS.md.
 - **Repeat-finder:** a hand-built store where one habit must be found and one-session emphasis, a same-day burst and a program's template must all be left out; a threshold that is not dragged up by the repeats themselves; and recovery of the instructions planted in the demo data.

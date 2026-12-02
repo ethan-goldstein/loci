@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { Activity } from './Activity.ts';
 import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
-import { STATIC, chunk, loadCorpus, profile, repeats, search } from './api.ts';
+import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search } from './api.ts';
 import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse } from './api.ts';
 import { Cloud } from './Cloud.ts';
 import { Hud } from './hud.ts';
@@ -30,6 +30,15 @@ function fail(message: string): void {
   if (!box) return;
   box.hidden = false;
   box.textContent = message;
+}
+
+/**
+ * Whether the page may reload itself for new data: only once it has been open ten seconds. A page
+ * that has just loaded never reloads itself, so a store that keeps changing cannot trap it in a
+ * loop of reloads.
+ */
+function mayReloadNow(): boolean {
+  return performance.now() >= 10_000;
 }
 
 /** A soft vignette drawn inside the scene, so the glow pass and the background share one image. */
@@ -668,12 +677,26 @@ async function start(): Promise<void> {
   canvas.dataset.ready = '1';
   raf = requestAnimationFrame(frame);
 
+  // The server loads the store again when a command changes it. This page's particles then belong
+  // to the old copy, so the page loads again too, carrying the current search in the address.
+  onStoreChanged(() => {
+    if (!mayReloadNow()) {
+      hud.setError('Your history was updated. Reload the page to see it.');
+      return;
+    }
+    const query = hud.query;
+    if (query) history.replaceState(null, '', `#q=${encodeURIComponent(query)}`);
+    location.reload();
+  });
+
   // Stop drawing while the tab is hidden; resume cleanly when it returns.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) cancelAnimationFrame(raf);
     else {
       last = performance.now();
       raf = requestAnimationFrame(frame);
+      // Coming back to a tab that has been open a while is the moment to pick up new history.
+      void checkStore();
     }
   });
   window.addEventListener('pagehide', () => {

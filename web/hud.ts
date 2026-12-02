@@ -214,6 +214,11 @@ export class Hud {
     return this.focused;
   }
 
+  /** What is in the search box now. */
+  get query(): string {
+    return this.input.value.trim();
+  }
+
   /** Empties the search box. */
   clearQuery(): void {
     this.input.value = '';
