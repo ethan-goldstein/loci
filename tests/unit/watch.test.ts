@@ -4,10 +4,12 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { paths } from '../../src/config.ts';
 import type { Config } from '../../src/config.ts';
+import { Store } from '../../src/ingest/store.ts';
 import { buildDemoStore } from '../../src/prove/demo.ts';
 import { STORE_HEADER, startServer } from '../../src/serve/http.ts';
 import type { RunningServer } from '../../src/serve/http.ts';
 import { Settle, storeStamp } from '../../src/serve/watch.ts';
+import { UNSORTED_KEY } from '../../src/sort/label.ts';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loci-watch-test-'));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -240,6 +242,44 @@ describe('a running server follows its store', () => {
     expect(await manifest()).toEqual(first);
     fs.rmSync(path.join(home, 'profile.json'));
     await until(async () => !(await profile()).available, 'the removed profile to be noticed');
+  });
+
+  it('shows the sorted projects once the store is sorted, and the first ones again when that is undone', async () => {
+    await start();
+    const first = await manifest();
+    const full = async () => {
+      const res = await get('/api/manifest');
+      if (!res.ok) return null;
+      return { ...((await res.json()) as { n: number; projects: { name: string; count: number }[]; unsorted?: number }), version: res.headers.get(STORE_HEADER) };
+    };
+    const before = await full();
+    expect(before).not.toHaveProperty('unsorted');
+
+    // What `loci sort` saves: the same chunks, each with a second label. Every third one is unsorted.
+    const store = new Store(paths(cfg).db);
+    store.replaceSort(
+      [{ key: UNSORTED_KEY, name: 'Unsorted' }, { key: '~/code/atlas', name: 'atlas' }],
+      Array.from({ length: first!.n }, (_, i) => ({ chunkId: i + 1, project: i % 3 === 0 ? 0 : 1, placed: i % 3 === 0 ? 0 : 1 })),
+    );
+    store.close();
+    const sorted = await until(async () => {
+      const m = await full();
+      return m && m.unsorted !== undefined ? m : null;
+    }, 'the sorted projects to be served');
+    expect(sorted.version).not.toBe(first!.version);
+    expect(sorted.n).toBe(first!.n);
+    const unsortedCount = Math.ceil(first!.n / 3);
+    expect(sorted.projects).toMatchObject([{ name: 'atlas', count: first!.n - unsortedCount }, { name: 'Unsorted', count: unsortedCount }]);
+    expect(sorted.unsorted).toBe(1);
+
+    const again = new Store(paths(cfg).db);
+    expect(again.clearSort()).toBe(first!.n);
+    again.close();
+    const back = await until(async () => {
+      const m = await full();
+      return m && m.unsorted === undefined && m.version !== sorted.version ? m : null;
+    }, 'the first projects to be served again');
+    expect(back.projects).toEqual(before!.projects);
   });
 
   it('stops answering from memory when the store is deleted, and recovers when it is back', async () => {

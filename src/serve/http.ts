@@ -342,7 +342,8 @@ export function sameCorpus(a: Engine, b: Engine): boolean {
  * version, so pages that are open stay valid.
  */
 function loadStore(cfg: Config, version: () => string, prev: Loaded | null = null): Loaded {
-  const engine = Engine.open(cfg, { embedder: ollamaEmbedder(cfg.ollamaUrl, cfg.embedModel, 20_000, 0), save: true });
+  // The viewer shows the projects `loci sort` worked out, when the store has been sorted.
+  const engine = Engine.open(cfg, { embedder: ollamaEmbedder(cfg.ollamaUrl, cfg.embedModel, 20_000, 0), save: true, labels: 'sorted' });
   try {
     if (prev && sameCorpus(prev.engine, engine)) return { ...prev, engine, ...savedReports(cfg, engine, prev.data) };
     const data = buildViewerData(engine, { demo: false, model: cfg.embedModel });

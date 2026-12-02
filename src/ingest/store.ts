@@ -90,7 +90,29 @@ CREATE TABLE IF NOT EXISTS meta(
   value TEXT NOT NULL
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, tokenize='unicode61');
+CREATE TABLE IF NOT EXISTS sorted_projects(
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chunk_sort(
+  chunk_id INTEGER PRIMARY KEY REFERENCES chunks(id),
+  project_id INTEGER NOT NULL REFERENCES sorted_projects(id),
+  placed INTEGER NOT NULL
+);
 `;
+
+/**
+ * `loci sort` gives every chunk a second project label, worked out from where the work really
+ * went. It lives in its own two tables so the first label (the folder the session was started in)
+ * is never changed: the eval and the A/B test were measured with it and stay reproducible.
+ */
+export interface SortRow {
+  chunkId: number;
+  projectId: number;
+  /** How the chunk was placed; see `Placed` in sort/label.ts. */
+  placed: number;
+}
 
 export class Store {
   readonly db: DatabaseSync;
@@ -236,6 +258,65 @@ export class Store {
     return (
       this.q('SELECT * FROM chunks WHERE session_pk = ? ORDER BY ts, id LIMIT ?').all(sessionPk, limit) as Record<string, unknown>[]
     ).map(Store.toChunk);
+  }
+
+  /** True when `loci sort` has run on this store. Safe on stores made before it existed. */
+  hasSort(): boolean {
+    const tables = this.q("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('sorted_projects', 'chunk_sort')").get() as { n: number };
+    if (Number(tables.n) !== 2) return false;
+    return this.q('SELECT 1 FROM chunk_sort LIMIT 1').get() !== undefined;
+  }
+
+  sortedProjects(): ProjectRow[] {
+    if (!this.hasSort()) return [];
+    return (this.q('SELECT id, key, name FROM sorted_projects ORDER BY id').all() as Record<string, unknown>[]).map((r) => ({
+      id: Number(r.id),
+      key: String(r.key),
+      name: String(r.name),
+    }));
+  }
+
+  sortRows(): SortRow[] {
+    if (!this.hasSort()) return [];
+    return (this.q('SELECT chunk_id, project_id, placed FROM chunk_sort ORDER BY chunk_id').all() as Record<string, unknown>[]).map((r) => ({
+      chunkId: Number(r.chunk_id),
+      projectId: Number(r.project_id),
+      placed: Number(r.placed),
+    }));
+  }
+
+  /** Replaces the whole second labelling in one transaction. `project` indexes into `projects`. */
+  replaceSort(projects: readonly { key: string; name: string }[], rows: readonly { chunkId: number; project: number; placed: number }[]): void {
+    this.transaction(() => {
+      this.db.exec('DELETE FROM chunk_sort; DELETE FROM sorted_projects;');
+      projects.forEach((p, i) => this.q('INSERT INTO sorted_projects(id, key, name) VALUES (?, ?, ?)').run(i + 1, p.key, p.name));
+      for (const r of rows) {
+        if (!Number.isInteger(r.project) || r.project < 0 || r.project >= projects.length) throw new Error('Sort row names a project that is not in the list');
+        this.q('INSERT INTO chunk_sort(chunk_id, project_id, placed) VALUES (?, ?, ?)').run(r.chunkId, r.project + 1, r.placed);
+      }
+    });
+  }
+
+  /** Removes the second labelling. The chunks and their first label are untouched. */
+  clearSort(): number {
+    if (!this.hasSort()) return 0;
+    const n = Number((this.q('SELECT COUNT(*) AS n FROM chunk_sort').get() as { n: number }).n);
+    this.transaction(() => this.db.exec('DELETE FROM chunk_sort; DELETE FROM sorted_projects;'));
+    return n;
+  }
+
+  /** Ids, times and roles of one session's chunks, oldest first. No text. */
+  chunkTimes(sessionPk: number): { id: number; ts: number; role: Role }[] {
+    return (this.q('SELECT id, ts, role FROM chunks WHERE session_pk = ? ORDER BY ts, id').all(sessionPk) as Record<string, unknown>[]).map((r) => ({
+      id: Number(r.id),
+      ts: Number(r.ts),
+      role: r.role as Role,
+    }));
+  }
+
+  /** Writes a complete, consistent copy of the store to `file`, which must not exist yet. */
+  backupTo(file: string): void {
+    this.db.prepare('VACUUM INTO ?').run(file);
   }
 
   projects(): ProjectRow[] {

@@ -39,6 +39,19 @@ export interface Mark {
   project?: number | null;
   /** A quiet figure shown after the text, such as a count. */
   note?: string;
+  /** How much the mark stands for. Where two marks would overlap, the heavier one is the one shown. */
+  weight?: number;
+  /** True for the name of the group that belongs to no project, which is drawn quieter than a project's. */
+  leftover?: boolean;
+}
+
+/**
+ * The order in which marks claim their room on screen. Two that would overlap cannot both be
+ * shown, and the one that comes first here keeps its place. Marks keep the order they were given
+ * in, except that a weighted mark gives way to every heavier one.
+ */
+export function claimOrder(marks: readonly Mark[]): number[] {
+  return marks.map((_, i) => i).sort((a, b) => (marks[b]!.weight ?? Infinity) - (marks[a]!.weight ?? Infinity) || a - b);
 }
 
 export interface Box {
@@ -73,6 +86,8 @@ export interface ArrangeInput {
   project: ArrayLike<number>;
   /** Project names by index. */
   projectNames: readonly string[];
+  /** The index that holds what belongs to no project, when there is such a group. It is the last one. */
+  unsorted?: number;
   /** Where each particle rests in the map: n * 3 numbers. Needed by arrangements that keep the map's shapes. */
   home?: ArrayLike<number>;
   /** Which conversation each particle belongs to. Without it the whole history counts as one. */
@@ -266,9 +281,12 @@ export function arrangeTimeline(input: ArrangeInput, aspect: number): Arrangemen
   const lines: number[] = [];
   for (let lane = 0; lane < lanes; lane++) {
     const shared = lane >= named;
-    const others = projectNames.length - named;
+    // What belongs to no project sits in the shared lane too, but is not counted as a project.
+    const leftover = input.unsorted !== undefined && input.unsorted >= named;
+    const others = projectNames.length - named - (leftover ? 1 : 0);
+    const sharedName = `${others} other project${others === 1 ? '' : 's'}${leftover ? ', and unsorted' : ''}`;
     marks.push({
-      text: shared ? `${others} other projects` : (projectNames[lane] ?? 'no project'),
+      text: shared ? sharedName : (projectNames[lane] ?? 'no project'),
       at: [-halfW, baseline(lane) - caption / 2, 0],
       kind: 'name',
       anchor: 'start',
@@ -546,6 +564,10 @@ export function arrangeProjects(input: ArrangeInput, aspect: number, lettering?:
         kind: 'name',
         anchor: 'middle',
         project: island.project,
+        // The unsorted group comes last but is rarely the smallest: its name must not lose its
+        // place to the small projects beside it.
+        weight: island.count,
+        ...(island.project === input.unsorted ? { leftover: true } : {}),
       });
       ring(island.x, island.y, island.radius, lines);
     }

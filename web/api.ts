@@ -16,6 +16,8 @@ export interface Manifest {
   textureSize: number;
   knn: number;
   projects: { index: number; name: string; count: number }[];
+  /** The entry of `projects` that holds chunks no project could be proven for, when there is one. */
+  unsorted?: number;
   clusters: { index: number; size: number; words: string[] }[];
   sessions: number;
   from: number;

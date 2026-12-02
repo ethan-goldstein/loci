@@ -108,7 +108,7 @@ export class Hud {
     for (const p of manifest.projects) this.projectIndex.set(p.name, p.index);
 
     const span = manifest.n ? `${new Date(manifest.from).toISOString().slice(0, 10)} to ${new Date(manifest.to).toISOString().slice(0, 10)}` : 'empty';
-    el('summary').textContent = `${manifest.n.toLocaleString('en-US')} chunks · ${manifest.projects.length} projects · ${manifest.sessions} sessions · ${span}`;
+    el('summary').textContent = `${manifest.n.toLocaleString('en-US')} chunks · ${this.realProjects} projects · ${manifest.sessions} sessions · ${span}`;
     el('demo-badge').hidden = !manifest.demo;
 
     el<HTMLFormElement>('search-form').addEventListener('submit', (e) => {
@@ -221,8 +221,9 @@ export class Hud {
         key.append(row);
       }
     } else {
-      const rest = this.manifest.projects.length - SLOTS;
-      key.append(make('span', 'muted', rest > 0 ? `the ${SLOTS} largest projects have a colour; ${rest} others share grey. Click a project to isolate it.` : 'one colour per project'));
+      const rest = this.realProjects - SLOTS;
+      const unsorted = this.manifest.unsorted === undefined ? '' : ' Unsorted holds what no project could be proven for.';
+      key.append(make('span', 'muted', rest > 0 ? `the ${SLOTS} largest projects have a colour; ${rest} others share grey. Click a project to isolate it.${unsorted}` : `one colour per project.${unsorted}`));
     }
   }
 
@@ -241,10 +242,17 @@ export class Hud {
       const dot = make('span', 'dot');
       dot.style.background = projectColor(p.index);
       b.append(dot, make('span', 'name', p.name), make('span', 'count', p.count.toLocaleString('en-US')));
-      b.title = `Show only ${p.name}`;
+      const leftover = p.index === this.manifest.unsorted;
+      if (leftover) b.classList.add('leftover');
+      b.title = leftover ? 'Show only the chunks no project could be proven for' : `Show only ${p.name}`;
       b.addEventListener('click', () => this.toggleProject(p.index));
       this.legend.append(b);
     }
+  }
+
+  /** How many projects there are, not counting the group for chunks that belong to none. */
+  private get realProjects(): number {
+    return this.manifest.projects.length - (this.manifest.unsorted === undefined ? 0 : 1);
   }
 
   /** Shows only this project, or everything again if it was already the one shown. */

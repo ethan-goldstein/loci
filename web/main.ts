@@ -585,7 +585,7 @@ async function start(): Promise<void> {
   let fitted = false;
 
   // --- arrangements: other ways to lay the same particles out ------------------------------------
-  const arrangeInput: ArrangeInput = { n: manifest.n, ts, project: projectOf, projectNames: manifest.projects.map((p) => p.name), home: corpus.home, session: corpus.session };
+  const arrangeInput: ArrangeInput = { n: manifest.n, ts, project: projectOf, projectNames: manifest.projects.map((p) => p.name), unsorted: manifest.unsorted, home: corpus.home, session: corpus.session };
   /** Works out where every particle goes in an arrangement. Null for the map, which has its own places. */
   /** What "around" is centred on, and how alike that chunk is to every other. Kept so the shape can be rebuilt. */
   let around: { focus: number; sims: Float32Array } | null = null;

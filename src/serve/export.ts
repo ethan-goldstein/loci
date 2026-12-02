@@ -23,6 +23,11 @@ export interface Manifest {
   textureSize: number;
   knn: number;
   projects: { index: number; name: string; count: number }[];
+  /**
+   * After `loci sort`: the index in `projects` of the group for chunks no project could be proven
+   * for. It is always the last entry. Absent when the store has no such group.
+   */
+  unsorted?: number;
   /** Regions of the layout, each named by its most distinctive words (may be empty). */
   clusters: { index: number; size: number; words: string[] }[];
   sessions: number;
@@ -62,10 +67,14 @@ export function buildViewerData(engine: Engine, opts: { demo: boolean; model: st
   for (let r = 0; r < n; r++) rankOf[nodeAt[r]!] = r;
 
   // Projects by size, largest first, so colour assignment is stable and the legend reads well.
+  // After `loci sort` there is also a group for chunks no project could be proven for. It is not
+  // a project, so it goes last whatever its size: it never takes a colour or a lane of its own.
   const counts = new Map<number, number>();
   for (let i = 0; i < n; i++) counts.set(engine.project[i]!, (counts.get(engine.project[i]!) ?? 0) + 1);
-  const ordered = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+  const last = (id: number) => (id === engine.unsortedId ? 1 : 0);
+  const ordered = [...counts.entries()].sort((a, b) => last(a[0]) - last(b[0]) || b[1] - a[1] || a[0] - b[0]);
   const projectIndex = new Map(ordered.map(([id], index) => [id, index]));
+  const unsorted = engine.unsortedId === null ? undefined : projectIndex.get(engine.unsortedId);
 
   const { coords } = pca(engine.vectors, engine.dim, n, 3);
   let sq = 0;
@@ -121,6 +130,8 @@ export function buildViewerData(engine: Engine, opts: { demo: boolean; model: st
       textureSize: Math.max(2, Math.ceil(Math.sqrt(n))),
       knn: KNN,
       projects: ordered.map(([id, count], index) => ({ index, name: engine.projectName(id), count })),
+      // Left out entirely when there is no such group, so an unsorted store's manifest is unchanged.
+      ...(unsorted === undefined ? {} : { unsorted }),
       clusters,
       sessions: sessionIndex.size,
       from: n ? engine.ts[nodeAt[0]!]! : 0,

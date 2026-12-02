@@ -201,6 +201,19 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* The group for chunks no project could be proven for: last, set apart, and quieter than a project. */
+.legend .leftover {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 4px 4px;
+}
+
+.legend .leftover .name {
+  color: var(--muted);
+  font-style: italic;
+}
+
 .left .tip {
   margin: auto 0 0;
   color: var(--muted);
@@ -488,6 +501,12 @@ button.mark-name:hover {
 button.mark-name[aria-pressed='true'] {
   background: rgba(160, 185, 220, 0.3);
   box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* The group that belongs to no project is named the way the legend names it: quieter than a project. */
+button.mark-name.leftover {
+  color: var(--muted);
+  font-style: italic;
 }
 
 .mark-note {

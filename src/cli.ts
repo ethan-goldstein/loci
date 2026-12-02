@@ -58,8 +58,8 @@ function endProgress(): void {
  * inner loop, so no published number can move because of how a sum was rounded. The benchmark
  * attaches the WebAssembly kernel itself where it measures it.
  */
-function openEngine(cfg: Config, save = true, kernel: 'auto' | 'js' = 'auto'): Engine {
-  const engine = Engine.open(cfg, { embedder: ollamaEmbedder(cfg.ollamaUrl, cfg.embedModel), save, kernel, onProgress: progress });
+function openEngine(cfg: Config, save = true, kernel: 'auto' | 'js' = 'auto', labels: 'launch' | 'sorted' = 'launch'): Engine {
+  const engine = Engine.open(cfg, { embedder: ollamaEmbedder(cfg.ollamaUrl, cfg.embedModel), save, kernel, labels, onProgress: progress });
   endProgress();
   return engine;
 }
@@ -102,6 +102,58 @@ const commands: Record<string, { help: string; run: Command }> = {
       }
     },
   },
+  sort: {
+    help: 'Work out which project each chunk was really about, from the tool calls in the transcripts. Flags: --dry (report only) --sessions (where each session went) --loose (files no rule claims) --trace <session id> (one session, exchange by exchange) --undo --json',
+    run: async (cfg, _args, flags) => {
+      const { applySort, planSort, sessionLines, sortSummary, traceLines } = await import('./sort/run.ts');
+      const { loadRules } = await import('./sort/rules.ts');
+      if (flags.undo === true) {
+        const store = openStore(cfg);
+        try {
+          console.log(`removed the sorted label from ${store.clearSort()} chunks; every chunk is back under the folder its session was started in`);
+        } finally {
+          store.close();
+        }
+        return;
+      }
+      const dry = flags.dry === true;
+      const store = openStore(cfg, dry);
+      try {
+        const plan = await planSort(store, {
+          source: cfg.source,
+          rules: loadRules(cfg.home),
+          trace: typeof flags.trace === 'string' && flags.trace.length >= 4 ? flags.trace : undefined,
+          onProgress: (done, total) => {
+            if (done % 25 === 0 || done === total) progress('reading transcripts', done, total);
+          },
+        });
+        endProgress();
+        if (!dry) {
+          // The sort only adds its own two tables, but a copy from before the first one costs little.
+          const backup = `${paths(cfg).db}.before-sort`;
+          if (!store.hasSort() && !fs.existsSync(backup)) {
+            store.backupTo(backup);
+            fs.chmodSync(backup, 0o600);
+          }
+          applySort(store, plan);
+        }
+        const loose = flags.loose === true ? plan.loose.slice(0, 60) : undefined;
+        if (flags.json) console.log(JSON.stringify({ ...plan.report, bySession: flags.sessions === true ? plan.sessions : undefined, trace: plan.trace ?? undefined, loose, written: !dry }, null, 2));
+        else {
+          for (const line of sortSummary(plan.report)) console.log(line);
+          if (flags.sessions === true) for (const line of ['', ...sessionLines(plan.sessions)]) console.log(line);
+          if (plan.trace) for (const line of ['', ...traceLines(plan.trace)]) console.log(line);
+          if (loose) {
+            console.log(`\nLoose files no rule claims (${plan.loose.length} in all; tool calls that touched each):`);
+            for (const f of loose) console.log(`  ${String(f.calls).padStart(5)}  ${f.name}`);
+          }
+          console.log(dry ? '\nDry run: nothing was written.' : '\nSaved. The viewer and search now use these projects. `loci sort --undo` removes them.');
+        }
+      } finally {
+        store.close();
+      }
+    },
+  },
   embed: {
     help: 'Embed new chunks with the local Ollama model. Resumable.',
     run: async (cfg, _args, flags) => {
@@ -137,7 +189,7 @@ const commands: Record<string, { help: string; run: Command }> = {
       if (query.length > 2000) throw new Error('Query is too long (2000 characters max)');
       const mode = (flags.mode ?? 'hybrid') as Mode;
       if (!['hybrid', 'dense', 'bm25', 'recent'].includes(mode)) throw new Error('--mode must be hybrid, dense, bm25 or recent');
-      const engine = openEngine(cfg);
+      const engine = openEngine(cfg, true, 'auto', 'sorted');
       try {
         let projectId: number | undefined;
         if (typeof flags.project === 'string') {
@@ -327,10 +379,18 @@ const commands: Record<string, { help: string; run: Command }> = {
     run: async (cfg) => {
       const store = openStore(cfg, true);
       try {
-        const projects = store.projects();
+        // After `loci sort`, projects are the sorted ones; before it, the folders sessions were started in.
+        const sorted = store.hasSort();
+        const projects = sorted ? store.sortedProjects() : store.projects();
         const rows = store.db
-          .prepare('SELECT project_id AS p, role, COUNT(*) AS n, SUM(LENGTH(text)) AS chars FROM chunks GROUP BY project_id, role')
+          .prepare(
+            sorted
+              ? 'SELECT s.project_id AS p, c.role AS role, COUNT(*) AS n, SUM(LENGTH(c.text)) AS chars FROM chunks c JOIN chunk_sort s ON s.chunk_id = c.id GROUP BY s.project_id, c.role'
+              : 'SELECT project_id AS p, role, COUNT(*) AS n, SUM(LENGTH(text)) AS chars FROM chunks GROUP BY project_id, role',
+          )
           .all() as { p: number; role: string; n: number; chars: number }[];
+        const placed = sorted ? (store.db.prepare('SELECT placed, COUNT(*) AS n FROM chunk_sort GROUP BY placed').all() as { placed: number; n: number }[]) : [];
+        const { PLACED_NAMES } = await import('./sort/label.ts');
         const byProject = projects.map((p) => {
           const mine = rows.filter((r) => Number(r.p) === p.id);
           const get = (role: string) => Number(mine.find((r) => r.role === role)?.n ?? 0);
@@ -343,7 +403,9 @@ const commands: Record<string, { help: string; run: Command }> = {
             {
               chunks: total,
               sessions: store.sessions().length,
-              projects: projects.length,
+              projects: sorted ? projects.length - 1 : projects.length,
+              labels: sorted ? 'sorted' : 'launch folder',
+              placed: sorted ? Object.fromEntries(placed.map((r) => [PLACED_NAMES[Number(r.placed)] ?? 'other', Number(r.n)])) : undefined,
               from: total ? new Date(Number(span.first)).toISOString().slice(0, 10) : null,
               to: total ? new Date(Number(span.last)).toISOString().slice(0, 10) : null,
               redactions: store.redactions(),
@@ -377,7 +439,7 @@ const commands: Record<string, { help: string; run: Command }> = {
     run: async (cfg, _args, flags) => {
       if (flags.yes !== true) throw new Error(`This deletes everything in ${cfg.home}. Re-run with --yes to confirm.`);
       const p = paths(cfg);
-      const targets = [p.db, `${p.db}-wal`, `${p.db}-shm`, p.vectors, p.hnsw, ...['bench.json', 'eval.json', 'ab.json', 'ab-items.json', 'ab-cache.jsonl', 'repeats.json', 'profile.json'].map((f) => path.join(cfg.home, f))];
+      const targets = [p.db, `${p.db}-wal`, `${p.db}-shm`, `${p.db}.before-sort`, p.vectors, p.hnsw, ...['bench.json', 'eval.json', 'ab.json', 'ab-items.json', 'ab-cache.jsonl', 'repeats.json', 'profile.json'].map((f) => path.join(cfg.home, f))];
       let removed = 0;
       for (const t of targets) {
         if (fs.existsSync(t)) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AROUND, ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeAround, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
+import { AROUND, ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeAround, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, claimOrder, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
 import type { ArrangeInput, Arrangement } from '../../web/arrange.ts';
 
 const DAY = 24 * 3600;
@@ -559,6 +559,41 @@ describe('the projects arrangement', () => {
     const bare = arrangeProjects(history(300, 30, 3), 1.6);
     expectInsideBox(bare, 300);
     expect(bare.marks).toHaveLength(3);
+  });
+
+  it('lets the name of a bigger island keep its place, and marks the group that is no project', () => {
+    // Every name weighs what its island holds, so the names claim their room largest island first.
+    expect(a.marks.map((m) => m.weight)).toEqual(islands.map((island) => island.count));
+    const claimed = claimOrder(a.marks).map((i) => a.marks[i]!.weight!);
+    expect(claimed).toEqual([...claimed].sort((p, q) => q - p));
+    expect(a.marks.some((m) => m.leftover)).toBe(false);
+
+    // The group that belongs to no project comes last whatever its size. Here it is the largest:
+    // its name claims its room first, and it alone is marked as not being a project.
+    const base = mapped(history(900, 60, 3));
+    const sizes = new Map<number, number>();
+    for (let i = 0; i < base.n; i++) sizes.set(base.project[i]!, (sizes.get(base.project[i]!) ?? 0) + 1);
+    const small = [...sizes.entries()].sort((p, q) => p[1] - q[1])[0]![0];
+    const last = base.projectNames.length;
+    const withLeftover = { ...base, project: Uint32Array.from(base.project, (p) => (p === small ? p : last)), projectNames: [...base.projectNames, 'Unsorted'], unsorted: last };
+    const b = arrangeProjects(withLeftover, 0.6);
+    expect(b.marks.map((m) => m.text)).toEqual([`project-${small}`, 'Unsorted']);
+    expect(b.marks.map((m) => m.leftover ?? false)).toEqual([false, true]);
+    expect(claimOrder(b.marks)).toEqual([1, 0]);
+  });
+});
+
+describe('the order in which marks claim their room', () => {
+  const mark = (text: string, weight?: number) => ({ text, at: [0, 0, 0] as [number, number, number], kind: 'name' as const, anchor: 'middle' as const, ...(weight === undefined ? {} : { weight }) });
+
+  it('is the order given when nothing is weighted', () => {
+    expect(claimOrder([mark('a'), mark('b'), mark('c')])).toEqual([0, 1, 2]);
+    expect(claimOrder([])).toEqual([]);
+  });
+
+  it('puts heavier marks first, equal ones in the order given, and unweighted ones before all', () => {
+    expect(claimOrder([mark('a', 3), mark('b', 9), mark('c', 3), mark('d', 20)])).toEqual([3, 1, 0, 2]);
+    expect(claimOrder([mark('a', 3), mark('tick'), mark('b', 9)])).toEqual([1, 2, 0]);
   });
 });
 

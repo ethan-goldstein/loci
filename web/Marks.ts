@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { claimOrder } from './arrange.ts';
 import type { Mark } from './arrange.ts';
 
 /**
@@ -44,6 +45,8 @@ export class Marks {
   private readonly lines: THREE.LineSegments;
   private readonly projected = new THREE.Vector3();
   private entries: Entry[] = [];
+  /** The entries in the order they claim their room: see `claimOrder`. */
+  private claims: Entry[] = [];
   private focus: number | null = null;
   /** Seconds still to wait before the marks appear, so they arrive with the particles and not before. */
   private wait = 0;
@@ -80,6 +83,7 @@ export class Marks {
   set(marks: readonly Mark[], lines: Float32Array, delay: number): void {
     this.root.replaceChildren();
     this.entries = [];
+    this.claims = [];
     this.wait = Math.max(0, delay);
     this.strength = 0;
     this.material.uniforms.uOpacity!.value = 0;
@@ -95,12 +99,12 @@ export class Marks {
         const project = mark.project;
         const button = document.createElement('button');
         button.type = 'button';
-        button.title = `Show only ${mark.text}`;
+        button.title = mark.leftover ? 'Show only the chunks no project could be proven for' : `Show only ${mark.text}`;
         button.setAttribute('aria-pressed', String(this.focus === project));
         button.addEventListener('click', () => this.onProject(project));
         el = button;
       } else el = document.createElement('span');
-      el.className = `mark mark-${mark.kind}`;
+      el.className = `mark mark-${mark.kind}${mark.leftover ? ' leftover' : ''}`;
       el.dataset.anchor = mark.anchor;
       el.textContent = mark.text;
       if (mark.note) {
@@ -117,6 +121,7 @@ export class Marks {
       e.w = e.el.offsetWidth;
       e.h = e.el.offsetHeight;
     }
+    this.claims = claimOrder(marks).map((i) => this.entries[i]!);
   }
 
   /** Shows which project, if any, is being shown alone. */
@@ -134,7 +139,7 @@ export class Marks {
     this.material.uniforms.uOpacity!.value = this.strength * LINE_STRENGTH;
 
     const taken: { x0: number; x1: number; y0: number; y1: number }[] = [];
-    for (const e of this.entries) {
+    for (const e of this.claims) {
       let show = ready;
       let x = 0;
       let y = 0;
@@ -147,7 +152,7 @@ export class Marks {
       if (show) {
         const x0 = e.mark.anchor === 'start' ? x : e.mark.anchor === 'end' ? x - e.w : x - e.w / 2;
         const box = { x0, x1: x0 + e.w, y0: y - e.h / 2, y1: y + e.h / 2 };
-        // On screen, and clear of the marks already placed. Earlier marks keep their place.
+        // On screen, and clear of the marks already placed. Those that claimed first keep their place.
         show = box.x1 > 0 && box.x0 < width && box.y1 > 0 && box.y0 < height && !taken.some((t) => box.x0 < t.x1 + 6 && box.x1 > t.x0 - 6 && box.y0 < t.y1 + 2 && box.y1 > t.y0 - 2);
         if (show) taken.push(box);
       }

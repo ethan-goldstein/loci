@@ -11,6 +11,7 @@ import { loadVectors } from './index/vecfile.ts';
 import { loadSimdKernel } from './kernel/simd.ts';
 import { allowFor, searchCore } from './search/core.ts';
 import type { EngineHit, Filter, SearchRequest, SearchResult } from './search/core.ts';
+import { AS_STARTED, UNSORTED, UNSORTED_KEY } from './sort/label.ts';
 
 /**
  * The search engine: one place that owns the store, the vectors, both indexes and the fusion, so
@@ -33,7 +34,42 @@ export interface EngineOptions {
    * reason of arithmetic. Setting LOCI_KERNEL=js does the same from outside.
    */
   kernel?: 'auto' | 'js';
+  /**
+   * Which project label each chunk carries. 'launch' (the default) is the folder the session was
+   * started in: the eval, the A/B test and the other measuring commands use it, so their published
+   * numbers stay reproducible. 'sorted' is the label `loci sort` worked out from where the work
+   * really went; the viewer, search and the MCP server use it. A store that was never sorted
+   * falls back to 'launch'.
+   */
+  labels?: 'launch' | 'sorted';
   onProgress?: (stage: string, done: number, total: number) => void;
+}
+
+/**
+ * Swaps the launch labels in `project` for the sorted ones, in place. A chunk stored after the
+ * last sort has no label yet: it joins the sorted project named like the folder it was started
+ * in, or the unsorted group. Returns null (and changes nothing) when the store was never sorted.
+ */
+function sortedLabels(store: Store, project: Uint16Array, n: number): { projects: ProjectRow[]; placed: Uint8Array } | null {
+  const projects = store.sortedProjects();
+  if (projects.length === 0) return null;
+  const launchName = new Map(store.projects().map((p) => [p.id, p.name]));
+  const byName = new Map(projects.map((p) => [p.name, p.id]));
+  const unsorted = projects.find((p) => p.key === UNSORTED_KEY)?.id ?? projects[0]!.id;
+  const placed = new Uint8Array(n);
+  const next = new Uint16Array(n);
+  for (let i = 0; i < n; i++) {
+    const twin = byName.get(launchName.get(project[i]!) ?? '');
+    next[i] = twin ?? unsorted;
+    placed[i] = twin === undefined ? UNSORTED : AS_STARTED;
+  }
+  for (const row of store.sortRows()) {
+    if (row.chunkId < 1 || row.chunkId > n) continue;
+    next[row.chunkId - 1] = row.projectId;
+    placed[row.chunkId - 1] = row.placed;
+  }
+  project.set(next);
+  return { projects, placed };
 }
 
 export class Engine {
@@ -49,6 +85,12 @@ export class Engine {
   readonly sessionPk: Int32Array;
   readonly texts: string[];
   readonly projects: ProjectRow[];
+  /** Which labelling `project` and `projects` hold. */
+  readonly labels: 'launch' | 'sorted';
+  /** With sorted labels: how each chunk was placed (see sort/label.ts). Null otherwise. */
+  readonly placed: Uint8Array | null;
+  /** With sorted labels: the id of the group for chunks no project could be proven for. Null otherwise. */
+  readonly unsortedId: number | null;
   readonly sessions: Map<number, SessionRow>;
   readonly indexBuildMs: number;
   /** Nodes from newest to oldest, for the recency list. */
@@ -69,6 +111,7 @@ export class Engine {
     texts: string[];
     embedder: Embedder | undefined;
     indexBuildMs: number;
+    sorted: { projects: ProjectRow[]; placed: Uint8Array } | null;
   }) {
     this.store = init.store;
     this.n = init.n;
@@ -84,8 +127,24 @@ export class Engine {
     this.embedder = init.embedder;
     this.indexBuildMs = init.indexBuildMs;
     this.newestFirst = Int32Array.from({ length: this.n }, (_, i) => i).sort((a, b) => this.ts[b]! - this.ts[a]! || b - a);
-    this.projects = this.store.projects();
+    this.labels = init.sorted ? 'sorted' : 'launch';
+    this.placed = init.sorted?.placed ?? null;
+    this.projects = init.sorted?.projects ?? this.store.projects();
+    this.unsortedId = init.sorted?.projects.find((p) => p.key === UNSORTED_KEY)?.id ?? null;
     this.sessions = new Map(this.store.sessions().map((s) => [s.pk, s]));
+    if (init.sorted) {
+      // A session's project is then the one most of its chunks were sorted into.
+      const tally = new Map<number, Map<number, number>>();
+      for (let i = 0; i < this.n; i++) {
+        let t = tally.get(this.sessionPk[i]!);
+        if (!t) tally.set(this.sessionPk[i]!, (t = new Map()));
+        t.set(this.project[i]!, (t.get(this.project[i]!) ?? 0) + 1);
+      }
+      for (const [pk, s] of this.sessions) {
+        const top = [...(tally.get(pk) ?? new Map<number, number>()).entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
+        this.sessions.set(pk, { ...s, projectId: top ? top[0] : (this.projects[0]?.id ?? s.projectId) });
+      }
+    }
   }
 
   static open(cfg: Config, opts: EngineOptions = {}): Engine {
@@ -144,7 +203,8 @@ export class Engine {
     }
 
     const bm25 = BM25.build(texts);
-    return new Engine({ store, n, dim: vec.dim, vectors: vec.data, hnsw, bm25, ts, project, role, sessionPk, texts, embedder: opts.embedder, indexBuildMs });
+    const sorted = opts.labels === 'sorted' ? sortedLabels(store, project, n) : null;
+    return new Engine({ store, n, dim: vec.dim, vectors: vec.data, hnsw, bm25, ts, project, role, sessionPk, texts, embedder: opts.embedder, indexBuildMs, sorted });
   }
 
   close(): void {
