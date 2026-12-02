@@ -278,6 +278,51 @@ describe('the timeline arrangement', () => {
     for (let i = 0; i < 5000; i++) spots.add(`${Math.round(point(crowded, i)[0] / crowded.pitch)}:${Math.round(point(crowded, i)[1] / crowded.pitch)}:${project[i]}`);
     expect(spots.size).toBe(5000);
   });
+
+  it('makes a lane as tall as its fullest bar needs, so one busy week does not shrink every dot', () => {
+    // Nine chunks in ten land in one week of the largest project; the other three lanes stay quiet.
+    const skewed = history(5000, 200, 4, 11);
+    const ts = Uint32Array.from(skewed.ts);
+    const project = Uint32Array.from(skewed.project);
+    for (let i = 500; i < 5000; i++) {
+      ts[i] = START + 100 * DAY + (i % 1000);
+      project[i] = 0;
+    }
+    ts.sort();
+    const crowded = arrangeTimeline({ ...skewed, ts, project }, 1.9);
+    const lanes = 4;
+    const height = 2 * crowded.box.halfH;
+    // The baselines are the first guide lines, one per lane, top to bottom.
+    const base = Array.from({ length: lanes }, (_, l) => crowded.lines[l * 6 + 1]!);
+    for (let l = 1; l < lanes; l++) expect(base[l]!).toBeLessThan(base[l - 1]!);
+    const tall = [crowded.box.halfH - base[0]!, ...base.slice(1).map((y, l) => base[l]! - y)];
+    // The busy lane takes over two fifths of the picture, where equal lanes would give it under a quarter.
+    expect(tall[0]!).toBeGreaterThan(height * 0.4);
+    // A quiet lane keeps a real height of its own: room for its bars and its name.
+    for (let l = 1; l < lanes; l++) {
+      expect(tall[l]!).toBeGreaterThan(height * 0.06);
+      expect(tall[l]!).toBeLessThan(tall[0]!);
+    }
+    // Every lane's bars stay inside the lane: above its baseline, below the lane above's.
+    const hi = new Array<number>(lanes).fill(-Infinity);
+    for (let i = 0; i < 5000; i++) {
+      const y = point(crowded, i)[1];
+      expect(y).toBeGreaterThan(base[project[i]!]!);
+      hi[project[i]!] = Math.max(hi[project[i]!]!, y);
+    }
+    expect(hi[0]!).toBeLessThan(crowded.box.halfH);
+    for (let l = 1; l < lanes; l++) expect(hi[l]!).toBeLessThan(base[l - 1]! - crowded.pitch);
+    // The dots are larger than equal lanes could allow: the fullest bar is taller than an equal lane.
+    let top = -Infinity;
+    for (let i = 0; i < 5000; i++) if (project[i] === 0) top = Math.max(top, point(crowded, i)[1]);
+    expect(top - base[0]!).toBeGreaterThan(height / lanes);
+
+    // An even history keeps its lanes close to even: nothing is squeezed that does not need to be.
+    const even = arrangeTimeline(history(4000, 270, 3, 5), 1.9);
+    const evenBase = [0, 1, 2].map((l) => even.lines[l * 6 + 1]!);
+    const evenTall = [even.box.halfH - evenBase[0]!, evenBase[0]! - evenBase[1]!, evenBase[1]! - evenBase[2]!];
+    expect(Math.min(...evenTall)).toBeGreaterThan(Math.max(...evenTall) * 0.2);
+  });
 });
 
 describe('standing discs on shelves', () => {
@@ -348,6 +393,41 @@ describe('standing discs on shelves', () => {
     const six = [32.6, 32.3, 32, 31.1, 31, 30.6];
     expect(shelfPack(six, boxFor(1.95), { gap: 0.1, band: 0.14, align: 'center' }).shelves.map((s) => s.count)).toEqual([3, 3]);
     expect(shelfPack(six, boxFor(0.65), { gap: 0.1, band: 0.14, align: 'center' }).shelves.map((s) => s.count)).toEqual([2, 2, 2]);
+  });
+
+  it('gives a disc a wider place when asked, without making its shelf any taller', () => {
+    for (const aspect of [0.6, 1.6]) {
+      const radii = sizes(24, 5);
+      const box = boxFor(aspect);
+      const plain = shelfPack(radii, box, opts);
+      // Every third disc has something four of its own widths wide standing under it.
+      const widths = radii.map((r, i) => (i % 3 === 0 ? r * 8 : 0));
+      const packed = shelfPack(radii, box, { ...opts, widths });
+      expect(packed.scale).toBeGreaterThan(0);
+      expect(packed.scale).toBeLessThanOrEqual(plain.scale + 1e-9);
+      for (const shelf of packed.shelves) {
+        let tallest = 0;
+        for (let i = shelf.first; i < shelf.first + shelf.count; i++) {
+          const half = (Math.max(2 * radii[i]! * 1.1, widths[i]!) * packed.scale) / 2;
+          // The whole place is inside the box, and the disc still stands on the shelf.
+          expect(packed.x[i]! - half).toBeGreaterThanOrEqual(-box.halfW - 1e-6);
+          expect(packed.x[i]! + half).toBeLessThanOrEqual(box.halfW + 1e-6);
+          expect(packed.y[i]! - radii[i]! * packed.scale).toBeCloseTo(shelf.y, 5);
+          tallest = Math.max(tallest, 2 * radii[i]! * 1.1 * packed.scale);
+          // Neighbours' places do not overlap.
+          if (i > shelf.first) {
+            const before = (Math.max(2 * radii[i - 1]! * 1.1, widths[i - 1]!) * packed.scale) / 2;
+            expect(packed.x[i]! - packed.x[i - 1]!).toBeGreaterThanOrEqual(half + before - 1e-6);
+          }
+        }
+        // A shelf is as tall as its largest disc, however wide the places on it are.
+        expect(shelf.height).toBeCloseTo(tallest, 5);
+      }
+    }
+    // Widths that are not real numbers are taken as none asked for.
+    const radii = sizes(9, 2);
+    const odd = shelfPack(radii, boxFor(1.6), { ...opts, widths: [NaN, -4, Infinity, 0, 0, 0, 0, 0, 0] });
+    expect(odd.x).toEqual(shelfPack(radii, boxFor(1.6), opts).x);
   });
 
   it('survives nothing, a disc of no size, and a box too short for its name bands', () => {
@@ -479,6 +559,92 @@ describe('the projects arrangement', () => {
     const bare = arrangeProjects(history(300, 30, 3), 1.6);
     expectInsideBox(bare, 300);
     expect(bare.marks).toHaveLength(3);
+  });
+});
+
+describe('room for the names under the islands', () => {
+  // Three large projects and a dozen small ones with long names: side by side, the small islands
+  // are far narrower than what is written under them.
+  const sizes = [3800, 1400, 650, 90, 80, 70, 60, 50, 45, 40, 35, 30, 28, 26, 24];
+  const projectNames = sizes.map((_, i) => (i < 3 ? `big-${i}` : `a-small-project-${i}`));
+  const project = Uint32Array.from(sizes.flatMap((c, p) => new Array<number>(c).fill(p)));
+  const n = project.length;
+  const input = mapped({ n, ts: Uint32Array.from({ length: n }, (_, i) => START + i * 60), project, projectNames });
+  const written = (p: number, lettering: { letter: number; pad: number }) => (projectNames[p]!.length + sizes[p]!.toLocaleString('en-US').length) * lettering.letter + lettering.pad;
+  /** How many neighbouring names on a shelf would run into each other. */
+  const clashes = (aspect: number, lettering: { letter: number; pad: number }, used?: { letter: number; pad: number }) => {
+    const { islands, shelves } = projectIslands(input, aspect, used);
+    let count = 0;
+    for (const shelf of shelves) {
+      for (let k = shelf.first + 1; k < shelf.first + shelf.count; k++) {
+        const a = islands[k - 1]!;
+        const b = islands[k]!;
+        if (b.x - a.x < ((written(a.project, lettering) + written(b.project, lettering)) / 2) * 0.97) count++;
+      }
+    }
+    return count;
+  };
+
+  it('gives every island a place as wide as its name, on a wide screen and on a phone', () => {
+    for (const [aspect, lettering] of [
+      [1.6, { letter: 0.033, pad: 0.14 }],
+      [0.7, { letter: 0.055, pad: 0.23 }],
+    ] as const) {
+      // Packed by size alone, the small islands' names collide.
+      expect(clashes(aspect, lettering)).toBeGreaterThan(3);
+      expect(clashes(aspect, lettering, lettering)).toBe(0);
+      const a = arrangeProjects(input, aspect, lettering);
+      expectInsideBox(a, n);
+      const { islands } = projectIslands(input, aspect, lettering);
+      expect(islands).toHaveLength(sizes.length);
+      for (const island of islands) {
+        // An island and what is written under it both stay inside the box (the name to within a hundredth of itself).
+        const half = Math.max(island.radius, (written(island.project, lettering) / 2) * 0.98);
+        expect(Math.abs(island.x) + half).toBeLessThanOrEqual(a.box.halfW + 1e-6);
+      }
+      for (let i = 0; i < islands.length; i++) {
+        for (let j = i + 1; j < islands.length; j++) {
+          expect(Math.hypot(islands[i]!.x - islands[j]!.x, islands[i]!.y - islands[j]!.y)).toBeGreaterThan(islands[i]!.radius + islands[j]!.radius);
+        }
+      }
+    }
+  });
+
+  it('keeps area in step with count, and costs the islands some size but not most of it', () => {
+    const lettering = { letter: 0.055, pad: 0.23 };
+    const open = projectIslands(input, 0.7).islands;
+    const named = projectIslands(input, 0.7, lettering).islands;
+    const ratio = named[0]!.radius / open[0]!.radius;
+    expect(ratio).toBeLessThan(1);
+    expect(ratio).toBeGreaterThanOrEqual(0.5);
+    for (const island of named) expect(island.radius / Math.sqrt(island.count)).toBeCloseTo(named[0]!.radius / Math.sqrt(named[0]!.count), 9);
+  });
+
+  it('changes nothing when names need no room or their size is unknown', () => {
+    const plain = arrangeProjects(input, 1.6).targets;
+    expect(arrangeProjects(input, 1.6, { letter: 0, pad: 0 }).targets).toEqual(plain);
+    expect(arrangeProjects(input, 1.6, { letter: 1e-7, pad: 0 }).targets).toEqual(plain);
+    expect(arrangeProjects(input, 1.6, undefined).targets).toEqual(plain);
+  });
+
+  it('survives names too long for any shelf, and more names than a phone has room for', () => {
+    // Letters so large that every name is wider than the box.
+    const huge = arrangeProjects(input, 0.6, { letter: 0.5, pad: 1 });
+    expectInsideBox(huge, n);
+    const many = 60;
+    const crowd = mapped({
+      n: many * 20,
+      ts: Uint32Array.from({ length: many * 20 }, (_, i) => START + i * 60),
+      project: Uint32Array.from({ length: many * 20 }, (_, i) => i % many),
+      projectNames: Array.from({ length: many }, (_, i) => `one-of-very-many-projects-${i}`),
+    });
+    const lettering = { letter: 0.055, pad: 0.23 };
+    const a = arrangeProjects(crowd, 0.6, lettering);
+    expectInsideBox(a, many * 20);
+    const open = projectIslands(crowd, 0.6).islands[0]!.radius;
+    const named = projectIslands(crowd, 0.6, lettering).islands[0]!.radius;
+    expect(named).toBeGreaterThanOrEqual(open * 0.5 - 1e-9);
+    expect(named).toBeGreaterThan(0);
   });
 });
 

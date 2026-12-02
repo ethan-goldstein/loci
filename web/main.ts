@@ -8,8 +8,8 @@ import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
 import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search, similar } from './api.ts';
 import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse, TraceStep } from './api.ts';
-import { ARRANGE, arrangeAround, arrangeNote, arrangeProjects, arrangeSessions, arrangeTimeline } from './arrange.ts';
-import type { ArrangeInput, ArrangeName, Arrangement } from './arrange.ts';
+import { ARRANGE, arrangeAround, arrangeNote, arrangeProjects, arrangeSessions, arrangeTimeline, boxFor } from './arrange.ts';
+import type { ArrangeInput, ArrangeName, Arrangement, Lettering } from './arrange.ts';
 import { Cloud } from './Cloud.ts';
 import { Hud } from './hud.ts';
 import { setupIntro } from './intro.ts';
@@ -567,7 +567,9 @@ async function start(): Promise<void> {
     // A shape is built for the screen's proportions. If they changed a lot (a phone turned on its
     // side) it is built again; otherwise the camera is simply put back where the shape fits.
     const free = freeArea();
-    if (Math.abs(Math.log(free.w / free.h / shapeAspect)) > 0.22) setArrange(arrange, { again: true, remember: false });
+    // The islands also leave room for their names, which do not shrink with the window.
+    const resized = arrange === 'projects' && Math.abs(Math.log(free.w / shapeWidth)) > 0.15;
+    if (resized || Math.abs(Math.log(free.w / free.h / shapeAspect)) > 0.22) setArrange(arrange, { again: true, remember: false });
     else frameShape(true);
   }).observe(canvas);
   resize();
@@ -588,18 +590,48 @@ async function start(): Promise<void> {
   /** What "around" is centred on, and how alike that chunk is to every other. Kept so the shape can be rebuilt. */
   let around: { focus: number; sims: Float32Array } | null = null;
   let aroundAbort: AbortController | null = null;
-  const build = (name: ArrangeName, aspect: number): Arrangement | null =>
-    name === 'timeline'
+  /** How much wider than its shape the framed view is, so the shape does not touch the panels. */
+  const FRAME_MARGIN = 1.08;
+  /** A name's letter width and the fixed room around it, in CSS pixels. Measured once, from a real mark. */
+  let nameType: { letter: number; pad: number } | null = null;
+  /**
+   * How much room names take in a shape framed in `free`, in the shape's own units. Names are
+   * drawn at one size on the screen, so in a small window they are large beside the shape.
+   */
+  const lettering = (free: { w: number; h: number }): Lettering | undefined => {
+    if (!nameType) {
+      const probe = document.createElement('span');
+      probe.className = 'mark mark-name';
+      (document.getElementById('marks') as HTMLElement).append(probe);
+      probe.textContent = 'M'.repeat(10);
+      const ten = probe.offsetWidth;
+      probe.textContent = 'M'.repeat(30);
+      const letter = (probe.offsetWidth - ten) / 20;
+      probe.remove();
+      // No layout to measure with (a hidden page): go without, and the islands are packed by size alone.
+      if (!(letter > 0)) return undefined;
+      // Around the letters: the mark's own padding, the gap before its count, and clear air to the next name.
+      nameType = { letter, pad: ten - 10 * letter + 8 + 10 };
+    }
+    const box = boxFor(free.w / free.h);
+    const perUnit = Math.min(free.w / box.halfW, free.h / box.halfH) / (2 * FRAME_MARGIN);
+    return { letter: nameType.letter / perUnit, pad: nameType.pad / perUnit };
+  };
+  const build = (name: ArrangeName, free: { w: number; h: number }): Arrangement | null => {
+    const aspect = free.w / free.h;
+    return name === 'timeline'
       ? arrangeTimeline(arrangeInput, aspect)
       : name === 'projects'
-        ? arrangeProjects(arrangeInput, aspect)
+        ? arrangeProjects(arrangeInput, aspect, lettering(free))
         : name === 'sessions'
           ? arrangeSessions(arrangeInput, aspect)
           : name === 'around' && around
             ? arrangeAround(arrangeInput, aspect, around)
             : null;
-  /** The proportions of the free area the current shape was built for. */
+  };
+  /** The proportions and the width of the free area the current shape was built for. */
   let shapeAspect = 1;
+  let shapeWidth = 1;
   /** Where the camera was looking from when the map was last left, to go back to. */
   let mapAngles: { theta: number; phi: number } | null = null;
 
@@ -644,7 +676,7 @@ async function start(): Promise<void> {
     const tan = Math.tan((camera.fov * Math.PI) / 360);
     const tall = shape.box.halfH / (tan * (free.h / Math.max(1, viewH)));
     const wide = shape.box.halfW / (tan * camera.aspect * (free.w / Math.max(1, viewW)));
-    const distance = Math.min(25, 1.08 * Math.max(tall, wide));
+    const distance = Math.min(25, FRAME_MARGIN * Math.max(tall, wide));
     const angles = shape.faceOn ? { theta: 0, phi: Math.PI / 2 } : {};
     rig.setHome(ORIGIN, distance, angles);
     rig.focus(ORIGIN, distance, { ...angles, instant });
@@ -681,7 +713,7 @@ async function start(): Promise<void> {
     }
     const instant = opts.instant === true || reducedMotion;
     const free = freeArea();
-    const next = build(name, free.w / free.h);
+    const next = build(name, free);
     if (arrange === 'map' && name !== 'map') mapAngles = { theta: rig.theta, phi: rig.phi };
     arrange = name;
     shape = next;
@@ -689,6 +721,7 @@ async function start(): Promise<void> {
     cloud.setArrangement(next ? next.targets : null, { seconds: instant ? 0 : GLIDE, pitch: next?.pitch });
     if (next) {
       shapeAspect = free.w / free.h;
+      shapeWidth = free.w;
       frameShape(instant);
     } else {
       viewShift = [0, 0];

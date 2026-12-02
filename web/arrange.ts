@@ -162,6 +162,10 @@ export function laneCount(projects: number): { named: number; lanes: number } {
  * When each project had attention: time runs left to right, each project has a lane, and each
  * bar is one bar of the footer chart, built from that period's particles. Within a bar the
  * particles fill upwards from the lane's baseline in the order they were said.
+ *
+ * Lanes are not all the same height. A lane is as tall as its own fullest bar needs, so one
+ * project's one very busy week does not shrink every dot in the picture to leave empty room
+ * above the quiet lanes.
  */
 export function arrangeTimeline(input: ArrangeInput, aspect: number): Arrangement {
   const { n, ts, project, projectNames } = input;
@@ -174,37 +178,79 @@ export function arrangeTimeline(input: ArrangeInput, aspect: number): Arrangemen
   const width = 2 * halfW;
   const height = 2 * halfH;
   const tickBand = 0.06 * height; // room under the last lane for the dates
-  const laneH = (height - tickBand) / lanes;
   // Each lane, top to bottom: a gap, its bars, its baseline, then its name tucked under the
   // baseline. The name sits against its own bars, well clear of the lane below.
-  const caption = Math.min(0.26 * laneH, 0.12);
-  const barMax = (laneH - caption) * 0.88;
+  const caption = Math.min((0.26 * (height - tickBand)) / lanes, 0.12);
+  const open = height - tickBand - lanes * caption;
+  const headroom = (open * 0.12) / lanes;
+  const room = open * 0.88; // all the room there is for bars, shared out between the lanes below
+  const least = (0.4 * room) / lanes; // no lane gets less than this, however little happened in it
   const binW = width / axis.bins;
   const usable = binW * 0.84; // the rest is the gap between bars
 
   const counts = new Uint32Array(lanes * axis.bins);
-  let tallest = 0;
+  const peak = new Uint32Array(lanes);
   for (let i = 0; i < n; i++) {
-    const cell = laneOf(i) * axis.bins + binOf(ts[i]!, axis);
+    const lane = laneOf(i);
+    const cell = lane * axis.bins + binOf(ts[i]!, axis);
     const c = counts[cell]! + 1;
     counts[cell] = c;
-    if (c > tallest) tallest = c;
+    if (c > peak[lane]!) peak[lane] = c;
   }
 
+  /**
+   * The largest spacing at which every lane's fullest bar fits, for bars `c` dots wide, when a
+   * lane is only as tall as its own fullest bar needs. A quiet lane is held at the least height,
+   * which takes room from the others, so the lanes that need holding are found one round at a time.
+   */
+  const lanePitch = (c: number): number => {
+    const held = new Uint8Array(lanes);
+    let fit = Infinity;
+    for (let round = 0; round <= lanes; round++) {
+      let rows = 0;
+      let holds = 0;
+      for (let l = 0; l < lanes; l++) {
+        if (held[l]) holds++;
+        else rows += Math.ceil(peak[l]! / c);
+      }
+      if (rows === 0) return Infinity;
+      fit = (room - holds * least) / rows;
+      let changed = false;
+      for (let l = 0; l < lanes; l++) {
+        if (!held[l] && Math.ceil(peak[l]! / c) * fit < least) {
+          held[l] = 1;
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    return fit;
+  };
+
   // One spacing for the whole picture, so the area of a bar is its count. A bar is a whole
-  // number of dots wide; of every width that lets the fullest bar fit its room, take the one
-  // that leaves the dots largest.
+  // number of dots wide; of every width that lets the fullest bars fit, take the one that leaves
+  // the dots largest.
   let pitch = 0;
   let cols = 1;
   for (let c = 1; c <= 64; c++) {
-    const fits = Math.min(0.05, usable / c, barMax / Math.max(1, Math.ceil(tallest / c)));
+    const fits = Math.min(0.05, usable / c, lanePitch(c));
     if (fits > pitch) {
       pitch = fits;
       cols = c;
     }
   }
 
-  const baseline = (lane: number) => halfH - (lane + 1) * laneH + caption;
+  // A lane is as tall as its fullest bar, so the room goes to where the history is. Whatever is
+  // left over when the dots are as large as they may be is shared out in the same proportions.
+  const bars = Array.from(peak, (p) => Math.max(least, Math.ceil(p / cols) * pitch));
+  const spare = room / bars.reduce((a, b) => a + b, 0);
+  const base = new Float64Array(lanes);
+  let top = halfH;
+  for (let l = 0; l < lanes; l++) {
+    base[l] = top - headroom - bars[l]! * spare;
+    top = base[l]! - caption;
+  }
+  const baseline = (lane: number) => base[lane]!;
   const targets = new Float32Array(n * 3);
   const filled = new Uint32Array(lanes * axis.bins);
   for (let i = 0; i < n; i++) {
@@ -269,6 +315,12 @@ export interface PackOptions {
   band: number;
   /** Whether a shelf that is not full starts at the left or sits in the middle. */
   align: 'start' | 'center';
+  /**
+   * The least width of each disc's place on its shelf, in the units of the radii: for a disc with
+   * something wider than itself standing under it, such as its name. Left out, a place is as wide
+   * as its disc.
+   */
+  widths?: ArrayLike<number>;
 }
 
 /**
@@ -282,7 +334,12 @@ export function shelfPack(radii: ArrayLike<number>, box: Box, opts: PackOptions)
   const x = new Float32Array(n);
   const y = new Float32Array(n);
   if (n === 0) return { x, y, scale: 1, shelves: [] };
-  const wide = (i: number) => 2 * Math.max(radii[i]!, 1e-9) * (1 + opts.gap);
+  const tall = (i: number) => 2 * Math.max(radii[i]!, 1e-9) * (1 + opts.gap);
+  const least = (i: number) => {
+    const w = opts.widths?.[i] ?? 0;
+    return Number.isFinite(w) && w > 0 ? w : 0;
+  };
+  const wide = (i: number) => Math.max(tall(i), least(i));
   let widest = 0;
   let sum = 0;
   for (let i = 0; i < n; i++) {
@@ -300,7 +357,7 @@ export function shelfPack(radii: ArrayLike<number>, box: Box, opts: PackOptions)
         row = { first: i, count: 0, w: 0, h: 0 };
       }
       row.w += wide(i);
-      row.h = Math.max(row.h, wide(i));
+      row.h = Math.max(row.h, tall(i));
       row.count++;
     }
     rows.push(row);
@@ -369,8 +426,33 @@ export interface Island {
  */
 const ISLAND_DEPTH = 0.3;
 
-/** Where each project's island sits and how big it is. Area follows the number of chunks. */
-export function projectIslands(input: ArrangeInput, aspect: number): { islands: Island[]; centres: Float64Array; shelves: Shelf[]; band: number } {
+/**
+ * How much room a name takes in the picture, in the box's units: the width of one letter, and
+ * the fixed room around a name. It depends on the screen, so whoever draws the names measures it.
+ */
+export interface Lettering {
+  letter: number;
+  pad: number;
+}
+
+/** What is written under an island: its project's name, then its number of chunks. */
+const islandName = (names: readonly string[], project: number) => names[project] ?? 'no project';
+const islandCount = (count: number) => count.toLocaleString('en-US');
+
+/** The most that making room for names may cost the islands, as a share of their size. */
+const NAME_COST = 0.5;
+
+/**
+ * Where each project's island sits and how big it is. Area follows the number of chunks.
+ *
+ * With `lettering`, an island's place on its shelf is at least as wide as its name, so a small
+ * project next to other small projects still has its name under it.
+ */
+export function projectIslands(
+  input: ArrangeInput,
+  aspect: number,
+  lettering?: Lettering,
+): { islands: Island[]; centres: Float64Array; shelves: Shelf[]; band: number } {
   const { n, project, projectNames, home } = input;
   const box = boxFor(aspect);
   const projects = projectNames.length;
@@ -392,11 +474,27 @@ export function projectIslands(input: ArrangeInput, aspect: number): { islands: 
   const shown: number[] = [];
   for (let p = 0; p < projects; p++) if (count[p]! > 0) shown.push(p);
   const band = 0.14;
-  const packed = shelfPack(
-    shown.map((p) => Math.sqrt(count[p]!)),
-    box,
-    { gap: 0.1, band, align: 'center' },
-  );
+  const radii = shown.map((p) => Math.sqrt(count[p]!));
+  const opts = { gap: 0.1, band, align: 'center' } as const;
+  const open = shelfPack(radii, box, opts);
+  let packed = open;
+  if (lettering && lettering.letter > 0 && open.scale > 0) {
+    // A name is as wide as it is whatever the size of its island, so how many islands' worth of
+    // room it needs depends on how large the islands end up, which depends on the room the names
+    // take. Start from the islands at their largest and give way until the two agree. No name
+    // may claim more than a whole shelf, and the names together may not cost the islands most of
+    // their size: past that the smallest names go unshown, as any two that collide do.
+    const names = shown.map((p) => Math.min(1.96 * box.halfW, (islandName(projectNames, p).length + islandCount(count[p]!).length) * lettering.letter + Math.max(0, lettering.pad)));
+    let scale = open.scale;
+    for (let round = 0; round < 16; round++) {
+      const next = shelfPack(radii, box, { ...opts, widths: names.map((w) => w / scale) });
+      if (!(next.scale >= open.scale * NAME_COST)) break;
+      packed = next;
+      // Agreed to within a hundredth: the room around a name covers the rest.
+      if (next.scale >= scale * 0.99) break;
+      scale = next.scale;
+    }
+  }
   const islands = shown.map((p, k): Island => {
     const radius = Math.sqrt(count[p]!) * packed.scale;
     const rms = Math.sqrt(spread[p]! / count[p]!);
@@ -411,10 +509,10 @@ export function projectIslands(input: ArrangeInput, aspect: number): { islands: 
  * first, and inside it the particles keep the shape they have in the map. An island's area
  * follows its number of chunks.
  */
-export function arrangeProjects(input: ArrangeInput, aspect: number): Arrangement {
+export function arrangeProjects(input: ArrangeInput, aspect: number, lettering?: Lettering): Arrangement {
   const { n, project, projectNames, home } = input;
   const box = boxFor(aspect);
-  const { islands, centres, shelves, band } = projectIslands(input, aspect);
+  const { islands, centres, shelves, band } = projectIslands(input, aspect, lettering);
   const byProject = new Map(islands.map((island) => [island.project, island]));
   const targets = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
@@ -442,8 +540,8 @@ export function arrangeProjects(input: ArrangeInput, aspect: number): Arrangemen
     for (let k = shelf.first; k < shelf.first + shelf.count; k++) {
       const island = islands[k]!;
       marks.push({
-        text: projectNames[island.project] ?? 'no project',
-        note: island.count.toLocaleString('en-US'),
+        text: islandName(projectNames, island.project),
+        note: islandCount(island.count),
         at: [island.x, shelf.y - band * 0.5, 0],
         kind: 'name',
         anchor: 'middle',

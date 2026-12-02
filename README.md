@@ -172,8 +172,8 @@ The server exposes four tools, all read-only: `search`, `get_thread`, `timeline`
 - **Search path.** A search draws the HNSW trace: every node the search evaluated, from the entry point down through the sparse upper layers and across layer 0. Each line is an edge the search really followed.
 - **Arrange by.** The same points can be put in five arrangements, and they glide from one to the next. Keys `1` to `5` switch, and `#view=timeline` in the address opens one.
   - **map**: by meaning, the layout described above.
-  - **timeline**: by date, left to right, one lane per project (the six largest, the rest share one). Each bar is built from the chunks of that period, using the same bars as the activity chart. It shows when each project had your attention.
-  - **projects**: each project is an island of its own, largest first. An island's area is its number of chunks, and inside it the points keep the shape they have on the map.
+  - **timeline**: by date, left to right, one lane per project (the six largest, the rest share one). Each bar is built from the chunks of that period, using the same bars as the activity chart. A lane is as tall as its busiest period needs, so one very busy week does not shrink every dot. It shows when each project had your attention.
+  - **projects**: each project is an island of its own, largest first. An island's area is its number of chunks, and inside it the points keep the shape they have on the map. Each island's place is at least as wide as its name, so small projects are named too.
   - **sessions**: each conversation is a disc of its chunks, filled from the centre out in the order things were said, so its area is its length. Discs stand in dated rows in the order the conversations began. It shows where the long sessions are.
   - **around**: select a point first. Everything else is placed by how alike it is to that chunk: nearer the centre is more alike, on one straight scale, in the direction it lies in on the map. Rings mark similarity values. Choosing another point re-centres on it.
 - **Show this conversation.** With a point open, a button draws a line through every chunk of its conversation in the order it was said. The line is drawn on the points, so it follows them through every arrangement.
@@ -239,14 +239,14 @@ npm test
 npm run test:e2e
 ```
 
-276 unit tests and 26 end-to-end tests: 16 against the local viewer and 10 against the public demo build. The ones that matter most:
+282 unit tests and 26 end-to-end tests: 16 against the local viewer and 10 against the public demo build. The ones that matter most:
 
 - **HNSW against brute force:** recall thresholds, determinism for a seed, incremental extension producing the same graph as a one-shot build, file-format round trip, rejection of corrupt files, filtered search against a filtered oracle, and a check that every step of a recorded trace starts from a node already reached.
 - **The SIMD kernel against the TypeScript loop it replaces:** agreement at seventeen vector lengths including every remainder case, the same graph bytes with or without it, the same neighbours exactly and through the graph, and a clean fallback when WebAssembly is missing.
 - **Folding near-copies:** planted copies are folded, the top result never changes, nothing is promoted from far down the ranking, and with folding off the ranking is exactly what it was.
 - **Session profile:** a hand-built history with known answers, and a check that no project name or hour-of-day pattern can reach RESULTS.md.
 - **BM25 against FTS5:** scores equal to four decimal places and top-10 agreement on generated queries.
-- **Arrangements:** every one is deterministic, finite and inside its box, at desktop and phone proportions. Timeline bars hold exactly the chunks of their period and lane. Islands and discs never overlap and their area follows their count. A disc fills outward in the order things were said. Around puts the more alike nearer the centre on a straight scale and keeps each chunk's direction. Edge cases: no chunks, one chunk, one very long conversation beside many short ones. In the browser, every particle is checked to have arrived where its arrangement put it.
+- **Arrangements:** every one is deterministic, finite and inside its box, at desktop and phone proportions. Timeline bars hold exactly the chunks of their period and lane, and a lane is as tall as its fullest bar needs. Islands and discs never overlap and their area follows their count, and the names under neighbouring islands do not run into each other. A disc fills outward in the order things were said. Around puts the more alike nearer the centre on a straight scale and keeps each chunk's direction. Edge cases: no chunks, one chunk, one very long conversation beside many short ones. In the browser, every particle is checked to have arrived where its arrangement put it.
 - **Graph layout:** neighbours end up close, the clusters the data was drawn from separate, and the result is deterministic.
 - **Region labels:** k-means recovers separated groups, and labels on synthetic topics are made only of topic words.
 - **Redaction fuzz** across twenty secret families, 200 seeds each.
