@@ -34,6 +34,12 @@ import type { ColorMode, Rgb } from './palette.ts';
  *
  * Depth of field is done per point rather than as a screen pass: a point away from the focal
  * distance is drawn larger and proportionally fainter, so its light is spread, not added.
+ *
+ * The same particles can also be laid out some other way (web/arrange.ts): by date, by project
+ * and so on. The forces cannot carry them there, because a step is capped and the simulation
+ * cools before a far particle arrives. So a change of arrangement is a glide instead: for a fixed
+ * time the same pass eases every particle from where it was to its new place. An exact
+ * arrangement then holds still, and the map hands the particles back to the forces.
  */
 
 const EDGE_NEIGHBOURS = 4;
@@ -45,6 +51,7 @@ const SIM_FRAG = /* glsl */ `
   uniform sampler2D uPos; uniform sampler2D uHome; uniform sampler2D uKnnA; uniform sampler2D uKnnB;
   uniform float uSize; uniform float uCount; uniform float uAlpha; uniform float uFrame;
   uniform float uRest; uniform float uAttract; uniform float uRepel; uniform float uAnchor; uniform float uRange;
+  uniform float uTween;
   varying vec2 vUv;
 
   vec2 uvOf(float idx) { float y = floor(idx / uSize); return (vec2(idx - y * uSize, y) + 0.5) / uSize; }
@@ -61,7 +68,16 @@ const SIM_FRAG = /* glsl */ `
     vec4 self = texture2D(uPos, vUv);
     vec2 texel = floor(vUv * uSize);
     float idx = texel.y * uSize + texel.x;
-    if (idx >= uCount || uAlpha <= 0.0) { gl_FragColor = self; return; }
+    if (idx >= uCount) { gl_FragColor = self; return; }
+    if (uTween >= 0.0) {
+      // A change of arrangement. uPos is held still for the whole glide, so this is a plain ease
+      // from where the particle was to its new place. Each starts a moment apart from the next,
+      // so the field does not move as one slab.
+      float t = clamp(uTween * 1.25 - 0.25 * hash(vec2(idx, 3.7)), 0.0, 1.0);
+      gl_FragColor = vec4(mix(self.xyz, texture2D(uHome, vUv).xyz, t * t * (3.0 - 2.0 * t)), self.w);
+      return;
+    }
+    if (uAlpha <= 0.0) { gl_FragColor = self; return; }
     vec3 p = self.xyz;
     vec4 a = texture2D(uKnnA, vUv);
     vec4 b = texture2D(uKnnB, vUv);
@@ -95,12 +111,14 @@ const POINT_VERT = /* glsl */ `
   attribute float aGlow; attribute float aProject; attribute float aExpose;
   uniform sampler2D uPos; uniform float uReveal; uniform float uPixelRatio; uniform float uScale; uniform float uTime;
   uniform float uDim; uniform float uFocus; uniform float uHover; uniform float uSelected;
+  uniform float uFlat; uniform float uFlatExpose; uniform float uFlatSize;
   ${COC}
   varying vec3 vColor; varying float vAlpha; varying float vGlow;
   void main() {
     vec3 p = texture2D(uPos, ref).xyz;
     // Display-only drift so a settled field still feels alive; the simulation state is untouched.
-    p += 0.004 * vec3(sin(uTime * 0.6 + aSeed * 40.0), cos(uTime * 0.5 + aSeed * 63.0), sin(uTime * 0.7 + aSeed * 91.0));
+    // An exact arrangement (uFlat = 1) holds still: its rows and columns are the point.
+    p += 0.004 * (1.0 - uFlat) * vec3(sin(uTime * 0.6 + aSeed * 40.0), cos(uTime * 0.5 + aSeed * 63.0), sin(uTime * 0.7 + aSeed * 91.0));
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     gl_Position = projectionMatrix * mv;
     float depth = max(0.15, -mv.z);
@@ -115,7 +133,8 @@ const POINT_VERT = /* glsl */ `
     float twinkle = 0.88 + 0.12 * sin(uTime * 1.7 + aSeed * 120.0);
     float scale = uPixelRatio * uScale;
     // Perspective attenuation, referenced to a viewing distance of 3 units.
-    float sharp = (3.0 * base + 6.0 * glow + 4.5 * fresh) * twinkle * scale * 3.0 / depth;
+    // In an exact arrangement a point is sized to the gap between points, so a bar reads as a bar.
+    float sharp = (3.0 * base * mix(1.0, uFlatSize, uFlat) + 6.0 * glow + 4.5 * fresh) * twinkle * scale * 3.0 / depth;
     // Answers and the point under the cursor stay mostly in focus so they can be read.
     float size = sharp + circleOfConfusion(depth, scale) * (1.0 - 0.75 * glow);
     gl_PointSize = clamp(size, 1.0, 30.0);
@@ -124,7 +143,9 @@ const POINT_VERT = /* glsl */ `
     vColor = mix(aColor, vec3(1.0), 0.55 * glow + 0.5 * fresh);
     vGlow = glow;
     // aExpose turns crowded regions down so they do not burn out to white under additive blending.
-    vAlpha = shown * focus * mix(uDim, 1.0, clamp(glow + fresh, 0.0, 1.0)) * (0.7 + 0.2 * base) * spread * mix(aExpose, 1.0, glow);
+    // It was measured on the map; an exact arrangement is evenly spaced and has one value for all.
+    float expose = mix(aExpose, uFlatExpose, uFlat);
+    vAlpha = shown * focus * mix(uDim, 1.0, clamp(glow + fresh, 0.0, 1.0)) * (0.7 + 0.2 * base) * spread * mix(expose, 1.0, glow);
   }
 `;
 
@@ -146,7 +167,7 @@ const DUST_VERT = /* glsl */ `
   attribute vec2 ref; attribute vec3 aColor; attribute float aRank; attribute float aProject; attribute vec3 aOffset; attribute float aSeed;
   attribute float aExpose;
   uniform sampler2D uPos; uniform float uReveal; uniform float uPixelRatio; uniform float uScale; uniform float uTime;
-  uniform float uDim; uniform float uFocus; uniform float uSpread;
+  uniform float uDim; uniform float uFocus; uniform float uSpread; uniform float uLayer;
   ${COC}
   varying vec3 vColor; varying float vAlpha;
   void main() {
@@ -165,7 +186,7 @@ const DUST_VERT = /* glsl */ `
     float spread = clamp((sharp * sharp) / (size * size), 0.05, 1.0);
     float focus = (uFocus < 0.0 || abs(aProject - uFocus) < 0.5) ? 1.0 : 0.08;
     vColor = aColor;
-    vAlpha = step(aRank, uReveal) * focus * uDim * 0.5 * spread * aExpose;
+    vAlpha = step(aRank, uReveal) * focus * uDim * 0.5 * spread * aExpose * uLayer;
   }
 `;
 
@@ -182,14 +203,14 @@ const DUST_FRAG = /* glsl */ `
 
 const EDGE_VERT = /* glsl */ `
   attribute vec2 ref; attribute vec3 aColor; attribute float aRank; attribute float aProject;
-  uniform sampler2D uPos; uniform float uReveal; uniform float uFocus; uniform float uOpacity;
+  uniform sampler2D uPos; uniform float uReveal; uniform float uFocus; uniform float uOpacity; uniform float uLayer;
   varying vec3 vColor; varying float vAlpha;
   void main() {
     vec4 mv = modelViewMatrix * vec4(texture2D(uPos, ref).xyz, 1.0);
     gl_Position = projectionMatrix * mv;
     float focus = (uFocus < 0.0 || abs(aProject - uFocus) < 0.5) ? 1.0 : 0.08;
     vColor = aColor;
-    vAlpha = step(aRank, uReveal) * focus * uOpacity * clamp(2.2 / max(0.4, -mv.z), 0.25, 1.6);
+    vAlpha = step(aRank, uReveal) * focus * uOpacity * uLayer * clamp(2.2 / max(0.4, -mv.z), 0.25, 1.6);
   }
 `;
 
@@ -212,6 +233,13 @@ export class Cloud {
   frame = 0;
   /** Increases every time `positions` is refreshed from the GPU. */
   readbacks = 0;
+  /**
+   * The spacing, in an exact arrangement, at which a point drawn at its usual size just fills the
+   * gap to its neighbours. Wider spacing draws larger points; tighter spacing cannot draw smaller
+   * ones for long, so it draws fainter ones instead and a dense bar does not burn out. Tuned by
+   * eye; open to the debug hook.
+   */
+  flatReference = 0.0115;
 
   private rtA: THREE.WebGLRenderTarget;
   private rtB: THREE.WebGLRenderTarget;
@@ -233,6 +261,30 @@ export class Cloud {
   private readonly edgeOwner: Uint32Array;
   private readonly dustOwner: Uint32Array;
   private readbackPending = true;
+  private dustOn = true;
+
+  /** The texture every particle is pulled towards, and the array behind it. */
+  private readonly homeTexture: THREE.DataTexture;
+  private readonly targetData: Float32Array;
+  /** The map's own resting places (the graph layout), kept so the map can be returned to. */
+  private readonly mapHome: Float32Array;
+  /**
+   * What moves the particles: the map's forces, a glide to a new arrangement, or nothing at all
+   * (an exact arrangement that has arrived).
+   */
+  private state: 'forces' | 'glide' | 'hold' = 'forces';
+  private glideT = 0;
+  private glideSeconds = 1.1;
+  /** Whether this glide has drawn a frame yet. Until then the second target holds stale positions. */
+  private glideDrawn = false;
+  /** 0 in the map, 1 in an exact arrangement, in between during a glide. */
+  private flat = 0;
+  private flatFrom = 0;
+  private flatTo = 0;
+  private exposeFrom = 1;
+  private exposeTo = 1;
+  private sizeFrom = 1;
+  private sizeTo = 1;
 
   constructor(renderer: THREE.WebGLRenderer, corpus: Corpus) {
     this.renderer = renderer;
@@ -276,13 +328,16 @@ export class Cloud {
       return t;
     };
     const seedTex = tex(seed);
+    this.targetData = homeData;
+    this.mapHome = homeData.slice();
+    this.homeTexture = tex(homeData);
 
     // Rest length scales with the typical spacing of n points in a unit-ish ball.
     const rest = 0.5 * Math.cbrt(1 / Math.max(n, 1));
     this.simMaterial = new THREE.ShaderMaterial({
       uniforms: {
         uPos: { value: seedTex },
-        uHome: { value: tex(homeData) },
+        uHome: { value: this.homeTexture },
         uKnnA: { value: tex(knnA) },
         uKnnB: { value: tex(knnB) },
         uSize: { value: size },
@@ -294,6 +349,7 @@ export class Cloud {
         uRepel: { value: 0.00025 },
         uAnchor: { value: 0.05 },
         uRange: { value: 40 },
+        uTween: { value: -1 },
       },
       vertexShader: QUAD_VERT,
       fragmentShader: SIM_FRAG,
@@ -301,7 +357,7 @@ export class Cloud {
       depthWrite: false,
     });
     this.simScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.simMaterial));
-    // Prime both targets with the starting positions (uAlpha = 0 copies the input through).
+    // Prime both targets with the starting positions (no glide and uAlpha = 0 copies the input through).
     for (const rt of [this.rtA, this.rtB]) {
       renderer.setRenderTarget(rt);
       renderer.render(this.simScene, this.simCamera);
@@ -375,7 +431,7 @@ export class Cloud {
     const additive = { transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending } as const;
 
     this.pointMaterial = new THREE.ShaderMaterial({
-      uniforms: { ...shared(), uHover: { value: -1 }, uSelected: { value: -1 } },
+      uniforms: { ...shared(), uHover: { value: -1 }, uSelected: { value: -1 }, uFlat: { value: 0 }, uFlatExpose: { value: 1 }, uFlatSize: { value: 1 } },
       vertexShader: POINT_VERT,
       fragmentShader: POINT_FRAG,
       ...additive,
@@ -427,7 +483,7 @@ export class Cloud {
     dGeo.setAttribute('aExpose', new THREE.BufferAttribute(dExpose, 1));
     this.dustMaterial = new THREE.ShaderMaterial({
       // Scatter radius: a little over the typical gap between neighbouring chunks.
-      uniforms: { ...shared(), uSpread: { value: 1.6 * Math.cbrt(1 / Math.max(n, 1)) } },
+      uniforms: { ...shared(), uSpread: { value: 1.6 * Math.cbrt(1 / Math.max(n, 1)) }, uLayer: { value: 1 } },
       vertexShader: DUST_VERT,
       fragmentShader: DUST_FRAG,
       ...additive,
@@ -467,7 +523,7 @@ export class Cloud {
     eGeo.setAttribute('aRank', new THREE.BufferAttribute(eRank, 1));
     eGeo.setAttribute('aProject', new THREE.BufferAttribute(eProject, 1));
     this.edgeMaterial = new THREE.ShaderMaterial({
-      uniforms: { uPos: { value: this.rtA.texture }, uReveal: { value: 1 }, uFocus: { value: -1 }, uOpacity: { value: 0.2 } },
+      uniforms: { uPos: { value: this.rtA.texture }, uReveal: { value: 1 }, uFocus: { value: -1 }, uOpacity: { value: 0.2 }, uLayer: { value: 1 } },
       vertexShader: EDGE_VERT,
       fragmentShader: EDGE_FRAG,
       ...additive,
@@ -527,9 +583,14 @@ export class Cloud {
     return { centre, radius: dist[Math.floor(this.n * 0.97)] ?? 1 };
   }
 
+  /** The target that holds the positions being drawn. During a glide that is the one just written. */
+  private get shown(): THREE.WebGLRenderTarget {
+    return this.state === 'glide' && this.glideDrawn ? this.rtB : this.rtA;
+  }
+
   /** The texture holding current positions, for other layers (trace, markers) to read. */
   get positionTexture(): THREE.Texture {
-    return this.rtA.texture;
+    return this.shown.texture;
   }
 
   /** UV of a particle's texel in the position texture. */
@@ -544,6 +605,58 @@ export class Cloud {
 
   rankOf(particle: number): number {
     return this.rank[particle] ?? -1;
+  }
+
+  /**
+   * Where a particle is heading: its place in the current arrangement. In the map this is its
+   * place in the graph layout, which the forces keep it close to. Use it to aim the camera while
+   * a glide is still under way.
+   */
+  restOf(particle: number, out = new THREE.Vector3()): THREE.Vector3 {
+    return out.set(this.targetData[particle * 4]!, this.targetData[particle * 4 + 1]!, this.targetData[particle * 4 + 2]!);
+  }
+
+  /** False while the particles are gliding to a new arrangement and `positions` is out of date. */
+  get settled(): boolean {
+    return this.state !== 'glide' && !this.readbackPending;
+  }
+
+  /**
+   * Lays the particles out some other way, or (with null) hands them back to the map.
+   *
+   * `targets` holds n * 3 numbers. `seconds` is how long the glide takes; 0 jumps. `pitch` is the
+   * gap between neighbouring points in the new arrangement.
+   */
+  setArrangement(targets: Float32Array | null, opts: { seconds?: number; pitch?: number } = {}): void {
+    if (targets) {
+      for (let i = 0; i < this.n; i++) {
+        this.targetData[i * 4] = targets[i * 3] ?? 0;
+        this.targetData[i * 4 + 1] = targets[i * 3 + 1] ?? 0;
+        this.targetData[i * 4 + 2] = targets[i * 3 + 2] ?? 0;
+      }
+    } else this.targetData.set(this.mapHome);
+    this.homeTexture.needsUpdate = true;
+    // A switch made mid-glide starts from where the particles are now, not from where they began.
+    if (this.state === 'glide' && this.glideDrawn) [this.rtA, this.rtB] = [this.rtB, this.rtA];
+    const seconds = opts.seconds ?? 1.1;
+    this.state = 'glide';
+    this.glideDrawn = false;
+    this.glideSeconds = Math.max(1e-3, seconds);
+    this.glideT = seconds > 0 ? 0 : 1;
+    this.flatFrom = this.flat;
+    this.flatTo = targets ? 1 : 0;
+    this.exposeFrom = this.pointMaterial.uniforms.uFlatExpose!.value as number;
+    this.sizeFrom = this.pointMaterial.uniforms.uFlatSize!.value as number;
+    if (targets) {
+      const fill = (opts.pitch ?? this.flatReference) / this.flatReference;
+      this.sizeTo = Math.min(3, Math.max(0.75, fill));
+      // Where the points could not shrink to fit, they overlap: take the light out by the area they share.
+      this.exposeTo = 0.9 * Math.min(1, Math.max(0.25, (fill / this.sizeTo) ** 2));
+    } else {
+      this.exposeTo = this.exposeFrom;
+      this.sizeTo = this.sizeFrom;
+    }
+    this.readbackPending = true;
   }
 
   /** Restarts the settling animation. */
@@ -586,7 +699,18 @@ export class Cloud {
   }
 
   set dustVisible(on: boolean) {
-    this.dust.visible = on;
+    this.dustOn = on;
+    this.dust.visible = on && this.layer > 0.004;
+  }
+
+  /**
+   * How strongly dust and edges are drawn: fully in the map, not at all in an exact arrangement.
+   * Both describe the map (dust scatters around a point, an edge joins neighbours in meaning), and
+   * over rows and columns they would only be noise. They are gone early in a glide away from the
+   * map and return late in a glide back.
+   */
+  private get layer(): number {
+    return Math.min(1, Math.max(0, 1 - this.flat * 2.5));
   }
 
   /** Marks particles to glow (search hits = 1, nodes the search walked through = a fraction). */
@@ -608,28 +732,63 @@ export class Cloud {
     }
   }
 
-  /** Advances the simulation one step and reads positions back when needed. */
+  /** Advances the particles one step and reads positions back when needed. */
   update(dt: number, time: number, settle: boolean): void {
-    const floor = settle ? 0 : 0.012;
-    // Exponential cool-down: energetic for the first seconds, then a faint residual motion.
-    this.alpha = floor + (this.alpha - floor) * Math.exp(-dt * 0.55);
     const sim = this.simMaterial.uniforms;
-    sim.uPos!.value = this.rtA.texture;
-    sim.uAlpha!.value = this.alpha;
-    sim.uFrame!.value = this.frame++;
-    this.renderer.setRenderTarget(this.rtB);
-    this.renderer.render(this.simScene, this.simCamera);
-    this.renderer.setRenderTarget(null);
-    [this.rtA, this.rtB] = [this.rtB, this.rtA];
-    for (const m of [this.pointMaterial, this.dustMaterial, this.edgeMaterial]) m.uniforms.uPos!.value = this.rtA.texture;
+    const step = (source: THREE.WebGLRenderTarget, into: THREE.WebGLRenderTarget) => {
+      sim.uPos!.value = source.texture;
+      this.renderer.setRenderTarget(into);
+      this.renderer.render(this.simScene, this.simCamera);
+      this.renderer.setRenderTarget(null);
+    };
+    this.frame++;
+    sim.uFrame!.value = this.frame;
+
+    if (this.state === 'glide') {
+      this.glideT = Math.min(1, this.glideT + dt / this.glideSeconds);
+      sim.uTween!.value = this.glideT;
+      // The start (rtA) is not touched while the glide runs: every frame is drawn from it afresh.
+      step(this.rtA, this.rtB);
+      this.glideDrawn = true;
+      this.flat = this.flatFrom + (this.flatTo - this.flatFrom) * this.glideT;
+      this.pointMaterial.uniforms.uFlatExpose!.value = this.exposeFrom + (this.exposeTo - this.exposeFrom) * this.glideT;
+      this.pointMaterial.uniforms.uFlatSize!.value = this.sizeFrom + (this.sizeTo - this.sizeFrom) * this.glideT;
+      if (this.glideT >= 1) {
+        // Arrived: what was just drawn is the new state.
+        [this.rtA, this.rtB] = [this.rtB, this.rtA];
+        sim.uTween!.value = -1;
+        this.state = this.flatTo > 0 ? 'hold' : 'forces';
+        // Back in the map the forces take over, with enough energy to relax into place.
+        if (this.state === 'forces') this.alpha = 0.3;
+        this.readbackPending = true;
+      }
+    } else if (this.state === 'forces') {
+      const floor = settle ? 0 : 0.012;
+      // Exponential cool-down: energetic for the first seconds, then a faint residual motion.
+      this.alpha = floor + (this.alpha - floor) * Math.exp(-dt * 0.55);
+      sim.uAlpha!.value = this.alpha;
+      step(this.rtA, this.rtB);
+      [this.rtA, this.rtB] = [this.rtB, this.rtA];
+    }
+    // An arrangement that has arrived holds still: there is nothing to compute.
+
+    const shown = this.shown;
+    for (const m of [this.pointMaterial, this.dustMaterial, this.edgeMaterial]) m.uniforms.uPos!.value = shown.texture;
     this.pointMaterial.uniforms.uTime!.value = time;
     this.dustMaterial.uniforms.uTime!.value = time;
+    this.pointMaterial.uniforms.uFlat!.value = this.flat;
+    const layer = this.layer;
+    this.dustMaterial.uniforms.uLayer!.value = layer;
+    this.edgeMaterial.uniforms.uLayer!.value = layer;
+    this.dust.visible = this.dustOn && layer > 0.004;
+    this.edges.visible = layer > 0.004;
 
-    // Picking needs CPU positions. Read often while the layout is moving, rarely once it settles.
-    const every = this.alpha > 0.05 ? 6 : 45;
-    if (this.readbackPending || this.frame % every === 0) {
-      this.renderer.readRenderTargetPixels(this.rtA, 0, 0, this.size, this.size, this.positions);
-      this.readbackPending = false;
+    // Picking needs CPU positions. Read often while the particles are moving, rarely once the
+    // map settles, and once only for an arrangement that holds still.
+    const every = this.state === 'glide' ? 6 : this.state === 'hold' ? 0 : this.alpha > 0.05 ? 6 : 45;
+    if ((this.readbackPending && this.state !== 'glide') || (every > 0 && this.frame % every === 0)) {
+      this.renderer.readRenderTargetPixels(shown, 0, 0, this.size, this.size, this.positions);
+      if (this.state !== 'glide') this.readbackPending = false;
       this.readbacks++;
     }
   }

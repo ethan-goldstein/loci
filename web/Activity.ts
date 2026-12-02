@@ -1,3 +1,4 @@
+import { WEEK, timeBins } from './arrange.ts';
 import { OTHER, SERIES, SLOTS, SPEAKER, timeColor } from './palette.ts';
 import type { ColorMode } from './palette.ts';
 
@@ -16,7 +17,6 @@ import type { ColorMode } from './palette.ts';
 
 const INK_MUTED = '#898781';
 const HAIRLINE = '#2c2c2a';
-const WEEK = 7 * 24 * 3600;
 
 interface Series {
   name: string;
@@ -62,13 +62,12 @@ export class Activity {
     this.table = table;
     this.data = data;
     this.n = data.ts.length;
-    this.t0 = this.n ? data.ts[0]! : 0;
-    this.t1 = this.n ? data.ts[this.n - 1]! : 1;
-    // Weekly bars, widened if the history is long enough that weekly bars would get too thin.
-    const weeks = Math.max(1, Math.ceil((this.t1 - this.t0 + 1) / WEEK));
-    const per = Math.max(1, Math.ceil(weeks / 60));
-    this.binSeconds = WEEK * per;
-    this.bins = Math.max(1, Math.ceil((this.t1 - this.t0 + 1) / this.binSeconds));
+    // The same bars as the timeline arrangement: weekly, widened if the history is long.
+    const axis = timeBins(data.ts);
+    this.t0 = axis.t0;
+    this.t1 = axis.t1;
+    this.binSeconds = axis.binSeconds;
+    this.bins = axis.bins;
     this.setMode('project');
 
     const seek = (e: PointerEvent) => onSeek(this.fractionAt(this.timeAtX(e)));

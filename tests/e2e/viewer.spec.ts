@@ -110,6 +110,115 @@ test('view options: labels, colour modes, dust, glow and depth', async ({ page }
   await expect(page.locator('#color-modes button[data-color="speaker"]')).toHaveAttribute('aria-checked', 'true');
 });
 
+/** Where the particles are, read from the page's own copy of the GPU state. Numbers only. */
+async function spread(page: import('@playwright/test').Page): Promise<{ maxX: number; maxY: number; maxZ: number; firstX: number; lastX: number }> {
+  return page.evaluate(() => {
+    const { cloud } = (window as unknown as { __loci: { cloud: { n: number; positions: Float32Array } } }).__loci;
+    const p = cloud.positions;
+    let maxX = 0;
+    let maxY = 0;
+    let maxZ = 0;
+    for (let i = 0; i < cloud.n; i++) {
+      maxX = Math.max(maxX, Math.abs(p[i * 4]!));
+      maxY = Math.max(maxY, Math.abs(p[i * 4 + 1]!));
+      maxZ = Math.max(maxZ, Math.abs(p[i * 4 + 2]!));
+    }
+    return { maxX, maxY, maxZ, firstX: p[0]!, lastX: p[(cloud.n - 1) * 4]! };
+  });
+}
+
+const tab = (name: string) => `#arrange-modes button[data-arrange="${name}"]`;
+
+test('arrange by: the same particles glide into a timeline and back', async ({ page }) => {
+  test.slow(); // two glides and two page loads on a software renderer
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const canvas = page.locator(stage);
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(page.locator(tab('map'))).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#arrange-note')).toContainText('meaning');
+
+  await page.locator(tab('timeline')).click();
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await expect(page.locator(tab('timeline'))).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator(tab('map'))).toHaveAttribute('aria-checked', 'false');
+  await expect(page.locator('#arrange-note')).toContainText('each bar is a week');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  // Region names describe the map, so they leave with it.
+  await expect(page.locator('#labels')).toBeHidden();
+
+  // Every particle is now flat, inside the box the page reports, and time runs left to right.
+  const [halfW, halfH] = (await canvas.getAttribute('data-extent'))!.split(',').map(Number) as [number, number];
+  const flat = await spread(page);
+  expect(flat.maxZ).toBeLessThan(1e-3);
+  expect(flat.maxX).toBeLessThanOrEqual(halfW + 1e-3);
+  expect(flat.maxY).toBeLessThanOrEqual(halfH + 1e-3);
+  expect(flat.maxX).toBeGreaterThan(halfW * 0.8);
+  expect(flat.firstX).toBeLessThan(flat.lastX);
+
+  // Search still works on the rearranged particles.
+  await page.locator('#q').fill('satellite orbit');
+  await page.locator('#q').press('Enter');
+  await expect(page.locator('#results-list li')).toHaveCount(12);
+  // A digit typed into the search box is text, not a shortcut.
+  await page.locator('#q').press('1');
+  await expect(page.locator('#q')).toHaveValue('satellite orbit1');
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await page.keyboard.press('Escape');
+
+  // The key 1 goes back to the map, which has depth again.
+  await page.keyboard.press('1');
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#labels')).toBeVisible();
+  expect((await spread(page)).maxZ).toBeGreaterThan(0.05);
+
+  // The choice is remembered, and the address can ask for another without changing what is remembered.
+  await page.keyboard.press('2');
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await expect(page.locator(tab('timeline'))).toHaveAttribute('aria-checked', 'true');
+  await page.goto('/?debug#view=map');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('loci.view') ?? '{}').arrange)).toBe('timeline');
+  // A name the viewer does not know is ignored.
+  await page.goto('/?debug#view=%3Cscript%3E');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  expect(errors).toEqual([]);
+});
+
+test('arrange by: reduced motion jumps instead of gliding, and the tour borrows the map', async ({ page }) => {
+  test.slow();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await ready(page);
+  const canvas = page.locator(stage);
+  await page.locator(tab('timeline')).click();
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 30_000 });
+  expect((await spread(page)).maxZ).toBeLessThan(1e-3);
+
+  // The tour explains the map: it switches to it, hides the tabs, and gives the timeline back.
+  await page.locator('#tour-open').click();
+  await expect(page.locator('#tour')).toBeVisible();
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(page.locator('#arrange')).toBeHidden();
+  await page.keyboard.press('2'); // not a shortcut while touring
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#tour')).toBeHidden();
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 30_000 });
+  expect((await spread(page)).maxZ).toBeLessThan(1e-3);
+  // Borrowing the map did not change what is remembered.
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('loci.view') ?? '{}').arrange)).toBe('timeline');
+});
+
 test('the activity chart shows weekly counts, a tooltip and moves the time slider', async ({ page }) => {
   await ready(page);
   const chart = page.locator('#activity');

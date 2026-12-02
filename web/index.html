@@ -45,6 +45,18 @@
           <button id="tour-open" type="button" class="ghost" title="A guided tour of how the search works">how it works</button>
         </p>
       </header>
+      <nav id="arrange" class="panel arrange" aria-label="Ways to arrange the points">
+        <p class="label">arrange by</p>
+        <div class="segmented" id="arrange-modes" role="radiogroup" aria-label="Arrange by">
+          <button type="button" role="radio" aria-checked="true" data-arrange="map" title="By meaning: similar messages sit together (key 1)">
+            <span>map</span><span class="key" aria-hidden="true">1</span>
+          </button>
+          <button type="button" role="radio" aria-checked="false" data-arrange="timeline" title="By date, one lane per project (key 2)">
+            <span>timeline</span><span class="key" aria-hidden="true">2</span>
+          </button>
+        </div>
+        <p id="arrange-note" class="arrange-note" aria-live="polite"></p>
+      </nav>
       <nav id="legend" class="panel legend" aria-label="Projects"></nav>
       <section class="panel view" aria-label="View options">
         <p class="label">colour by</p>
@@ -62,7 +74,7 @@
           <button id="toggle-depth" type="button" class="ghost" aria-pressed="true" title="Blur points away from the focal distance">depth</button>
         </div>
       </section>
-      <p id="hint" class="tip">drag to orbit · scroll to zoom · click a point · / to search · esc to clear</p>
+      <p id="hint" class="tip">drag to orbit · scroll to zoom · click a point · / to search · 1 2 to rearrange · esc to clear</p>
     </div>
 
     <section id="results" class="panel results" aria-live="polite" hidden>

@@ -1,4 +1,6 @@
 import type { ChunkResponse, Manifest, Mode, ProfileView, RepeatItem, RepeatsView, SearchResponse } from './api.ts';
+import { isArrange, isSavedArrange } from './arrange.ts';
+import type { ArrangeName, SavedArrange } from './arrange.ts';
 import { renderProfile } from './Profile.ts';
 import { SLOTS, SPEAKER, TIME_GRADIENT, projectColor } from './palette.ts';
 import type { ColorMode } from './palette.ts';
@@ -24,6 +26,8 @@ export interface HudHandlers {
   onRepeat: (item: RepeatItem) => void;
   /** The profile panel was opened (true) or closed (false). */
   onProfile: (open: boolean) => void;
+  /** One of the "arrange by" tabs was chosen. */
+  onArrange: (name: ArrangeName) => void;
 }
 
 export type ToggleName = 'labels' | 'dust' | 'glow' | 'depth';
@@ -34,14 +38,17 @@ const PREFS_KEY = 'loci.view';
 interface Prefs {
   color: ColorMode;
   toggles: Record<ToggleName, boolean>;
+  /** The arrangement to open in. Only ones that need nothing selected are remembered. */
+  arrange: SavedArrange;
 }
 
 /** View preferences are a per-viewer convenience; the page works the same if storage is unavailable. */
 function loadPrefs(): Prefs {
-  const prefs: Prefs = { color: 'project', toggles: { labels: true, dust: true, glow: true, depth: true } };
+  const prefs: Prefs = { color: 'project', toggles: { labels: true, dust: true, glow: true, depth: true }, arrange: 'map' };
   try {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as Partial<Prefs> | null;
     if (raw && COLOR_MODES.includes(raw.color as ColorMode)) prefs.color = raw.color as ColorMode;
+    if (isSavedArrange(raw?.arrange)) prefs.arrange = raw.arrange;
     for (const t of TOGGLES) if (typeof raw?.toggles?.[t] === 'boolean') prefs.toggles[t] = raw.toggles[t];
   } catch {
     /* private window or blocked storage: use the defaults */
@@ -89,6 +96,7 @@ export class Hud {
   private readonly projectIndex = new Map<string, number>();
   private focused: number | null = null;
   private readonly prefs: Prefs = loadPrefs();
+  private readonly arrangeButtons = [...document.querySelectorAll<HTMLButtonElement>('#arrange-modes button')];
 
   constructor(manifest: Manifest, handlers: HudHandlers) {
     this.manifest = manifest;
@@ -122,6 +130,12 @@ export class Hud {
         handlers.onColorMode(mode);
       });
     }
+    for (const b of this.arrangeButtons) {
+      b.addEventListener('click', () => {
+        const name = b.dataset.arrange;
+        if (isArrange(name)) handlers.onArrange(name);
+      });
+    }
     for (const name of TOGGLES) {
       const b = el<HTMLButtonElement>(`toggle-${name}`);
       b.setAttribute('aria-pressed', String(this.prefs.toggles[name]));
@@ -151,6 +165,23 @@ export class Hud {
   /** The saved view settings, for the caller to apply once at start-up. */
   get view(): Readonly<Prefs> {
     return this.prefs;
+  }
+
+  /**
+   * Shows which arrangement is on. It is remembered for next time unless `remember` is false (the
+   * tour borrows the map and gives the view back) or it is one that needs something selected.
+   */
+  setArrange(name: ArrangeName, remember = true): void {
+    for (const b of this.arrangeButtons) b.setAttribute('aria-checked', String(b.dataset.arrange === name));
+    if (remember && isSavedArrange(name) && this.prefs.arrange !== name) {
+      this.prefs.arrange = name;
+      savePrefs(this.prefs);
+    }
+  }
+
+  /** The line under the tabs: what the current arrangement shows. */
+  setArrangeNote(text: string): void {
+    el('arrange-note').textContent = text;
   }
 
   /** Updates the legend swatches and the small key under the colour switch. */

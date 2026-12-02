@@ -211,6 +211,28 @@ test('project filter and timeline work without a server', async ({ page }) => {
   await expect.poll(async () => Number(await page.locator(stage).getAttribute('data-reveal'))).toBeLessThan(0.3);
 });
 
+test('arrange by: the timeline is laid out in the page, with no server', async ({ page }) => {
+  test.slow(); // a glide there and back on a software renderer
+  const w = watch(page);
+  await readyPastIntro(page);
+  const canvas = page.locator(stage);
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await page.locator('#arrange-modes button[data-arrange="timeline"]').click();
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#arrange-note')).toContainText('each bar is a week');
+  // The page reports a few live positions: in the timeline every one of them is flat.
+  await expect
+    .poll(async () => ((await canvas.getAttribute('data-sample')) ?? '').split(',').map(Number).filter((_, i) => i % 4 === 2).every((z) => Math.abs(z) < 1e-3), { timeout: 30_000 })
+    .toBe(true);
+  await page.keyboard.press('1');
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  expect(w.requests.filter((u) => u.includes('/api/'))).toEqual([]);
+  expect(w.requests.filter((u) => !u.startsWith(ORIGIN) && !u.startsWith('data:') && !u.startsWith('blob:'))).toEqual([]);
+  expect(w.errors).toEqual([]);
+});
+
 test('fits a phone screen', async ({ page }) => {
   const w = watch(page);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -225,6 +247,20 @@ test('fits a phone screen', async ({ page }) => {
   await page.locator('#intro-close').click();
 
   // Nothing makes the page wider than the screen.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  // The ways to arrange the points stay in reach, in one row above the search box.
+  const tabs = await page.locator('#arrange-modes').boundingBox();
+  const box = await page.locator('#q').boundingBox();
+  expect(tabs!.x).toBeGreaterThanOrEqual(0);
+  expect(tabs!.x + tabs!.width).toBeLessThanOrEqual(390);
+  expect(tabs!.y + tabs!.height).toBeLessThanOrEqual(box!.y);
+  await page.locator('#arrange-modes button[data-arrange="timeline"]').click();
+  await expect(page.locator(stage)).toHaveAttribute('data-arrange', 'timeline');
+  await expect(page.locator(stage)).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  // On a tall screen the shape is taller than it is wide.
+  const [halfW, halfH] = (await page.locator(stage).getAttribute('data-extent'))!.split(',').map(Number) as [number, number];
+  expect(halfH).toBeGreaterThan(halfW);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
   await page.locator('#q').fill('satellite orbit');

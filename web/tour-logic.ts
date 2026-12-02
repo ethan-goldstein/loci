@@ -3,6 +3,9 @@
  * each card. Kept apart from tour.ts so they can be tested without a browser.
  */
 
+import { isSavedArrange } from './arrange.ts';
+import type { SavedArrange } from './arrange.ts';
+
 export const RESULTS_URL = 'https://github.com/ethan-goldstein/loci/blob/main/RESULTS.md';
 
 /**
@@ -27,11 +30,13 @@ export interface HashRequest {
   tour: number | null;
   /** Run this search on load. Null when the address does not ask for one. */
   query: string | null;
+  /** Open in this arrangement. Null when the address does not name one that can be opened cold. */
+  view: SavedArrange | null;
 }
 
-/** Reads `#tour`, `#tour=3` and `#q=some+words` from a location hash. Anything else is ignored. */
+/** Reads `#tour`, `#tour=3`, `#q=some+words` and `#view=timeline` from a location hash. Anything else is ignored. */
 export function parseHash(hash: string, steps: number): HashRequest {
-  const out: HashRequest = { tour: null, query: null };
+  const out: HashRequest = { tour: null, query: null, view: null };
   const body = hash.startsWith('#') ? hash.slice(1) : hash;
   if (!body) return out;
   for (const part of body.split('&')) {
@@ -50,6 +55,9 @@ export function parseHash(hash: string, steps: number): HashRequest {
       }
       text = text.trim().slice(0, 512);
       if (text) out.query = text;
+    } else if (key === 'view') {
+      // Only a name from the fixed list: the address never chooses anything else.
+      if (isSavedArrange(raw)) out.view = raw;
     }
   }
   return out;

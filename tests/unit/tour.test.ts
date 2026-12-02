@@ -5,8 +5,8 @@ import type { TourFacts } from '../../web/tour-logic.ts';
 
 describe('what the address bar can ask for', () => {
   it('opens the tour, optionally at a step', () => {
-    expect(parseHash('#tour', 8)).toEqual({ tour: 0, query: null });
-    expect(parseHash('#tour=3', 8)).toEqual({ tour: 3, query: null });
+    expect(parseHash('#tour', 8)).toEqual({ tour: 0, query: null, view: null });
+    expect(parseHash('#tour=3', 8)).toEqual({ tour: 3, query: null, view: null });
     expect(parseHash('tour=3', 8).tour).toBe(3);
     // Out of range or not a number: clamp or start at the beginning, never throw.
     expect(parseHash('#tour=99', 8).tour).toBe(7);
@@ -15,7 +15,7 @@ describe('what the address bar can ask for', () => {
   });
 
   it('runs a search, decoded and bounded', () => {
-    expect(parseHash('#q=satellite%20orbit', 8)).toEqual({ tour: null, query: 'satellite orbit' });
+    expect(parseHash('#q=satellite%20orbit', 8)).toEqual({ tour: null, query: 'satellite orbit', view: null });
     expect(parseHash('#q=satellite+orbit', 8).query).toBe('satellite orbit');
     expect(parseHash(`#q=${'a'.repeat(900)}`, 8).query).toHaveLength(512);
     expect(parseHash('#q=', 8).query).toBeNull();
@@ -23,10 +23,22 @@ describe('what the address bar can ask for', () => {
   });
 
   it('ignores anything else', () => {
-    expect(parseHash('', 8)).toEqual({ tour: null, query: null });
-    expect(parseHash('#', 8)).toEqual({ tour: null, query: null });
-    expect(parseHash('#section-2', 8)).toEqual({ tour: null, query: null });
-    expect(parseHash('#x=1&tour=2&q=hello', 8)).toEqual({ tour: 2, query: 'hello' });
+    expect(parseHash('', 8)).toEqual({ tour: null, query: null, view: null });
+    expect(parseHash('#', 8)).toEqual({ tour: null, query: null, view: null });
+    expect(parseHash('#section-2', 8)).toEqual({ tour: null, query: null, view: null });
+    expect(parseHash('#x=1&tour=2&q=hello', 8)).toEqual({ tour: 2, query: 'hello', view: null });
+  });
+
+  it('opens in an arrangement, but only one from the fixed list', () => {
+    expect(parseHash('#view=timeline', 8)).toEqual({ tour: null, query: null, view: 'timeline' });
+    expect(parseHash('#view=map', 8).view).toBe('map');
+    expect(parseHash('#view=timeline&q=orbit', 8)).toEqual({ tour: null, query: 'orbit', view: 'timeline' });
+    // Not a name the viewer knows, wrong case, or something that is not a name at all.
+    expect(parseHash('#view=galaxy', 8).view).toBeNull();
+    expect(parseHash('#view=Timeline', 8).view).toBeNull();
+    expect(parseHash('#view=', 8).view).toBeNull();
+    expect(parseHash('#view=__proto__', 8).view).toBeNull();
+    expect(parseHash('#view=%3Cscript%3E', 8).view).toBeNull();
   });
 });
 

@@ -8,6 +8,8 @@ import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
 import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search } from './api.ts';
 import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse } from './api.ts';
+import { ARRANGE, arrangeNote, arrangeTimeline } from './arrange.ts';
+import type { ArrangeInput, ArrangeName, Arrangement } from './arrange.ts';
 import { Cloud } from './Cloud.ts';
 import { Hud } from './hud.ts';
 import { setupIntro } from './intro.ts';
@@ -24,6 +26,14 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matc
 
 /** How strongly points away from the focal distance blur, in pixels at twice the focal distance. */
 const APERTURE = 9;
+/** Seconds the particles take to glide from one arrangement to another. */
+const GLIDE = 1.1;
+const ORIGIN = new THREE.Vector3(0, 0, 0);
+
+/** True when a key press belongs to something being typed or adjusted, not to the viewer. */
+function typing(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+}
 
 function fail(message: string): void {
   const box = document.getElementById('fatal');
@@ -129,6 +139,11 @@ async function start(): Promise<void> {
   let chunkAbort: AbortController | null = null;
   let hitSet = new Set<number>();
   let depthOn = true;
+  /** How the particles are laid out now, and the shape on screen when that is not the map. */
+  let arrange: ArrangeName = 'map';
+  let shape: Arrangement | null = null;
+  /** Where a particle is, or where it is heading while a change of arrangement is under way. */
+  const where = (particle: number) => (cloud.settled ? cloud.positionOf(particle) : cloud.restOf(particle));
 
   const dateAt = (fraction: number) => {
     const i = Math.min(manifest.n - 1, Math.max(0, Math.round(fraction * (manifest.n - 1))));
@@ -138,7 +153,7 @@ async function start(): Promise<void> {
 
   const select = async (particle: number) => {
     cloud.selected = particle;
-    rig.focus(cloud.positionOf(particle), Math.min(rig.distance, 1.4));
+    rig.focus(where(particle), Math.min(rig.distance, 1.4));
     chunkAbort?.abort();
     chunkAbort = new AbortController();
     try {
@@ -176,10 +191,10 @@ async function start(): Promise<void> {
       if (hits.length > 0) {
         if (reveal < 1) setReveal(1); // answers may be newer than the scrubber position
         const centre = new THREE.Vector3();
-        for (const h of hits) centre.add(cloud.positionOf(h));
+        for (const h of hits) centre.add(where(h));
         centre.multiplyScalar(1 / hits.length);
         let spread = 0;
-        for (const h of hits) spread = Math.max(spread, cloud.positionOf(h).distanceTo(centre));
+        for (const h of hits) spread = Math.max(spread, where(h).distanceTo(centre));
         // Close enough to read the answers, far enough to keep the path that led to them in view.
         const field = cloud.extent().radius;
         rig.focus(centre, Math.min(8, Math.max(field * 1.15, spread * 2.6 + 0.8)));
@@ -211,7 +226,8 @@ async function start(): Promise<void> {
 
   const applyToggle = (name: ToggleName, on: boolean) => {
     if (name === 'labels') {
-      labels.visible = on;
+      // Region names describe the map. Other arrangements carry their own marks.
+      labels.visible = on && arrange === 'map';
       labelsStale = true;
     } else if (name === 'dust') cloud.dustVisible = on;
     else if (name === 'glow') {
@@ -292,10 +308,10 @@ async function start(): Promise<void> {
       if (reveal < 1) setReveal(1);
       if (item.particles.length > 0) {
         const centre = new THREE.Vector3();
-        for (const p of item.particles) centre.add(cloud.positionOf(p));
+        for (const p of item.particles) centre.add(where(p));
         centre.multiplyScalar(1 / item.particles.length);
         let spread = 0;
-        for (const p of item.particles) spread = Math.max(spread, cloud.positionOf(p).distanceTo(centre));
+        for (const p of item.particles) spread = Math.max(spread, where(p).distanceTo(centre));
         rig.focus(centre, Math.min(9, Math.max(cloud.extent().radius * 1.15, spread * 2.2 + 0.8)));
       }
     },
@@ -305,6 +321,7 @@ async function start(): Promise<void> {
       canvas.dataset.color = mode;
     },
     onToggle: applyToggle,
+    onArrange: (name) => setArrange(name),
   });
 
   const labels = new Labels(document.getElementById('labels') as HTMLElement, manifest.clusters, corpus.cluster, (centre, radius) => {
@@ -386,6 +403,10 @@ async function start(): Promise<void> {
     if (e.key === '/' && !hud.searchHasFocus) {
       e.preventDefault();
       hud.focusSearch();
+    } else if (/^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target) && !tour.active && document.getElementById('intro')?.hidden !== false) {
+      // 1 to 9 choose an arrangement, in the order of the tabs. Never while typing, touring or being welcomed.
+      const name = ARRANGE[Number(e.key) - 1];
+      if (name) setArrange(name);
     } else if (e.key === 'Escape') {
       clearSearch();
       hud.clearQuery();
@@ -440,21 +461,32 @@ async function start(): Promise<void> {
   let viewH = 1;
   /** How far to slide the picture right and up, as fractions of the view. Zero outside the tour. */
   let viewShift: [right: number, up: number] = [0, 0];
+  /** Slides the picture into the part of the screen that is free (the tour's cards, the panels around a shape). */
+  const applyShift = () => {
+    if (viewShift[0] !== 0 || viewShift[1] !== 0) camera.setViewOffset(viewW, viewH, -viewShift[0] * viewW, viewShift[1] * viewH, viewW, viewH);
+    else camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+  };
   const resize = () => {
     viewW = canvas.clientWidth;
     viewH = canvas.clientHeight;
     renderer.setSize(viewW, viewH, false);
     composer?.setSize(viewW, viewH);
     camera.aspect = viewW / Math.max(1, viewH);
-    // While the tour's cards cover part of the screen, the picture is slid into the part they leave free.
-    if (viewShift[0] !== 0 || viewShift[1] !== 0) camera.setViewOffset(viewW, viewH, -viewShift[0] * viewW, viewShift[1] * viewH, viewW, viewH);
-    else camera.clearViewOffset();
-    camera.updateProjectionMatrix();
+    applyShift();
     cloud.resize(pixelRatio, viewH);
     trace.resize(pixelRatio, viewH);
   };
   // The canvas can change size without the window doing so (side panels, split views).
-  new ResizeObserver(resize).observe(canvas);
+  new ResizeObserver(() => {
+    resize();
+    if (!shape) return;
+    // A shape is built for the screen's proportions. If they changed a lot (a phone turned on its
+    // side) it is built again; otherwise the camera is simply put back where the shape fits.
+    const free = freeArea();
+    if (Math.abs(Math.log(free.w / free.h / shapeAspect)) > 0.22) setArrange(arrange, { again: true, remember: false });
+    else frameShape(true);
+  }).observe(canvas);
   resize();
 
   // Frame the whole field once it has had a moment to arrange itself.
@@ -467,10 +499,112 @@ async function start(): Promise<void> {
   };
   let fitted = false;
 
+  // --- arrangements: other ways to lay the same particles out ------------------------------------
+  const arrangeInput: ArrangeInput = { n: manifest.n, ts, project: projectOf, projectNames: manifest.projects.map((p) => p.name) };
+  /** The proportions of the free area the current shape was built for. */
+  let shapeAspect = 1;
+  /** Where the camera was looking from when the map was last left, to go back to. */
+  let mapAngles: { theta: number; phi: number } | null = null;
+
+  /** The part of the view the panels leave free, in CSS pixels. A shape is framed inside it. */
+  const freeArea = () => {
+    const narrow = window.matchMedia('(max-width: 1100px)').matches;
+    const edge = (selector: string, side: 'right' | 'bottom' | 'top', fallback: number) => {
+      const rect = document.querySelector(selector)?.getBoundingClientRect();
+      return rect && rect.height > 0 ? rect[side] : fallback;
+    };
+    const left = narrow ? 16 : edge('.left', 'right', 216) + 24;
+    const right = viewW - (narrow ? 16 : 24);
+    const top = edge('#search-form', 'bottom', 110) + 18;
+    const bottom = edge('.timeline', 'top', viewH - 130) - 18;
+    // A window too small for its panels still gets something to draw in.
+    const w = Math.max(120, right - left);
+    const h = Math.max(120, bottom - top);
+    return { w, h, cx: left + w / 2, cy: top + h / 2 };
+  };
+
+  /** Puts the camera where the current shape fills the free area, looking straight at it if it is flat. */
+  const frameShape = (instant: boolean) => {
+    if (!shape) return;
+    const free = freeArea();
+    viewShift = [(free.cx - viewW / 2) / Math.max(1, viewW), (viewH / 2 - free.cy) / Math.max(1, viewH)];
+    applyShift();
+    const tan = Math.tan((camera.fov * Math.PI) / 360);
+    const tall = shape.box.halfH / (tan * (free.h / Math.max(1, viewH)));
+    const wide = shape.box.halfW / (tan * camera.aspect * (free.w / Math.max(1, viewW)));
+    const distance = Math.min(13.5, 1.08 * Math.max(tall, wide));
+    const angles = shape.faceOn ? { theta: 0, phi: Math.PI / 2 } : {};
+    rig.setHome(ORIGIN, distance, angles);
+    rig.focus(ORIGIN, distance, { ...angles, instant });
+    // A flat shape turned edge-on shows nothing, so it does not drift round by itself.
+    rig.autoRotate = !shape.faceOn;
+  };
+
+  /** The view that frames the whole map, worked out from where its particles rest. */
+  let mapHome: { centre: THREE.Vector3; distance: number } | null = null;
+  const mapView = () => {
+    if (mapHome) return mapHome;
+    const { home } = corpus;
+    const n = manifest.n;
+    const centre = new THREE.Vector3();
+    for (let i = 0; i < n; i++) centre.add(new THREE.Vector3(home[i * 3]!, home[i * 3 + 1]!, home[i * 3 + 2]!));
+    centre.multiplyScalar(1 / Math.max(1, n));
+    const dist = new Float32Array(n);
+    for (let i = 0; i < n; i++) dist[i] = Math.hypot(home[i * 3]! - centre.x, home[i * 3 + 1]! - centre.y, home[i * 3 + 2]! - centre.z);
+    dist.sort();
+    // The same rule as fit(): the 97th-percentile radius, so a few stragglers do not zoom the camera out.
+    mapHome = { centre, distance: Math.min(12, Math.max(1.2, (dist[Math.floor(n * 0.97)] ?? 1) * 2.35)) };
+    return mapHome;
+  };
+
+  /**
+   * Lays the particles out another way and frames the result. Choosing the arrangement that is
+   * already on goes back to its full view, which is how to zoom out again after looking closely.
+   */
+  const setArrange = (name: ArrangeName, opts: { instant?: boolean; remember?: boolean; again?: boolean } = {}) => {
+    if (name === arrange && !opts.again) {
+      rig.home();
+      return;
+    }
+    const instant = opts.instant === true || reducedMotion;
+    const free = freeArea();
+    const next = name === 'timeline' ? arrangeTimeline(arrangeInput, free.w / free.h) : null;
+    if (arrange === 'map' && name !== 'map') mapAngles = { theta: rig.theta, phi: rig.phi };
+    arrange = name;
+    shape = next;
+    fitted = true; // from here on the camera is placed by the arrangement, not by the first settle
+    cloud.setArrangement(next ? next.targets : null, { seconds: instant ? 0 : GLIDE, pitch: next?.pitch });
+    if (next) {
+      shapeAspect = free.w / free.h;
+      frameShape(instant);
+    } else {
+      viewShift = [0, 0];
+      applyShift();
+      const view = mapView();
+      rig.autoRotate = true;
+      rig.setHome(view.centre, view.distance);
+      rig.focus(view.centre, view.distance, { ...mapAngles, instant });
+    }
+    labels.visible = hud.view.toggles.labels && name === 'map';
+    labelsStale = true;
+    // Whatever was under the pointer is on its way somewhere else.
+    hovered = -1;
+    cloud.hover = -1;
+    hud.hideTooltip();
+    canvas.style.cursor = '';
+    hud.setArrange(name, opts.remember !== false);
+    hud.setArrangeNote(arrangeNote(name, arrangeInput));
+    canvas.dataset.arrange = name;
+    canvas.dataset.settled = '0';
+    canvas.dataset.extent = next ? `${next.box.halfW.toFixed(3)},${next.box.halfH.toFixed(3)}` : '';
+  };
+  hud.setArrangeNote(arrangeNote('map', arrangeInput));
+  canvas.dataset.arrange = 'map';
+
   // Debug hook for tuning and tests, only with ?debug in the URL. Exposes rendering internals,
   // never conversation text.
   if (new URLSearchParams(location.search).has('debug')) {
-    (window as unknown as Record<string, unknown>).__loci = { cloud, rig, trace, fit, bloom, labels };
+    (window as unknown as Record<string, unknown>).__loci = { cloud, rig, trace, fit, bloom, labels, meta, view: () => ({ arrange, shape }) };
   }
 
   let last = performance.now();
@@ -500,8 +634,11 @@ async function start(): Promise<void> {
       // If the tour is already open (the address asked for it), it is steering the camera: only note the home view.
       fit(!tour.active);
     }
+    const settled = cloud.settled ? '1' : '0';
+    if (canvas.dataset.settled !== settled) canvas.dataset.settled = settled;
 
-    if (pointer && pointerMoved && !rig.isDragging) {
+    // Nothing can be pointed at while it is gliding to a new place: the positions on hand are stale.
+    if (pointer && pointerMoved && !rig.isDragging && cloud.settled) {
       pointerMoved = false;
       hovered = pick(pointer.x, pointer.y, 16);
       cloud.hover = hovered;
@@ -545,6 +682,7 @@ async function start(): Promise<void> {
     cloud.setGlow(glow, true);
     canvas.dataset.tourGlow = String(glow.length);
   };
+  let resumeArrange: ArrangeName = 'map';
   const tourReset = () => {
     clearSearch();
     hud.clearQuery();
@@ -563,10 +701,16 @@ async function start(): Promise<void> {
       facts,
       reset: tourReset,
       shown: (open) => {
+        // The tour explains the map, so it borrows it and gives the view back when it closes.
+        if (open) {
+          resumeArrange = arrange;
+          if (arrange !== 'map') setArrange('map', { instant: true, remember: false });
+        }
         // Cards sit on the left on a wide screen and along the bottom on a narrow one.
         const narrow = window.matchMedia('(max-width: 1100px)').matches;
         viewShift = !open ? [0, 0] : narrow ? [0, 0.2] : [0.13, 0];
         resize();
+        if (!open && resumeArrange !== 'map') setArrange(resumeArrange, { remember: false });
       },
       steps: [
         // Each point is one message.
@@ -584,7 +728,7 @@ async function start(): Promise<void> {
           }
           cloud.selected = p;
           light(glow);
-          rig.focus(cloud.positionOf(p), 1.5);
+          rig.focus(where(p), 1.5);
         },
         // The points that also live on the upper layers.
         () => {
@@ -617,7 +761,7 @@ async function start(): Promise<void> {
           trace.play(res.trace, hits, reducedMotion);
           if (hits.length > 0) {
             const centre = new THREE.Vector3();
-            for (const h of hits) centre.add(cloud.positionOf(h));
+            for (const h of hits) centre.add(where(h));
             centre.multiplyScalar(1 / hits.length);
             rig.focus(centre, Math.max(cloud.extent().radius * 1.15, 1.6));
           }
@@ -658,8 +802,11 @@ async function start(): Promise<void> {
   );
   document.getElementById('tour-open')?.addEventListener('click', () => tour.open());
 
-  // The address can ask for the tour (#tour, #tour=3) or for a search (#q=some+words).
+  // The address can ask for the tour (#tour, #tour=3), for a search (#q=some+words) or for an
+  // arrangement (#view=timeline). Without one, the page opens in the arrangement it was left in.
   const asked = parseHash(location.hash, CARDS.length);
+  const opening = asked.view ?? hud.view.arrange;
+  if (opening !== 'map') setArrange(opening, { remember: false });
   if (STATIC) {
     // The welcome panel's "try" buttons press the real controls, so they show what a visitor would do.
     setupIntro(

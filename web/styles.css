@@ -208,6 +208,61 @@ body {
   pointer-events: none;
 }
 
+/* ---- arrange by: the ways to lay the same points out ---- */
+
+.left .arrange {
+  position: static;
+  flex: none;
+  padding: 2px 8px 8px;
+}
+
+.arrange .label {
+  margin: 8px 0 5px;
+}
+
+.arrange .segmented {
+  flex-direction: column;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.arrange .segmented button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.arrange .segmented button[aria-checked='true'] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.arrange .segmented button[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.arrange .key {
+  min-width: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--muted);
+  font-size: 10px;
+  text-align: center;
+}
+
+.arrange-note {
+  min-height: 30px;
+  margin: 7px 0 0;
+  color: var(--muted);
+  font: 11px/1.4 var(--sans);
+}
+
 /* ---- search ---- */
 
 .search {
@@ -1061,6 +1116,7 @@ input[type='range']:focus-visible {
 
 /* During the tour the map and the cards are the whole page. */
 body.touring .search,
+body.touring .left .arrange,
 body.touring .left .legend,
 body.touring .left .view,
 body.touring .left .tip,
@@ -1124,8 +1180,37 @@ body.touring .tooltip {
   .gesture {
     display: none;
   }
+  /* The ways to arrange the points stay within reach: one row under the wordmark, scrolled sideways if it must. */
+  .left .arrange {
+    padding: 0;
+    background: transparent;
+    border: 0;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .arrange .label,
+  .arrange-note,
+  .arrange .key {
+    display: none;
+  }
+  .arrange .segmented {
+    flex-direction: row;
+    padding: 2px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .arrange .segmented button {
+    flex: 1 0 auto;
+    justify-content: center;
+    width: auto;
+  }
+  .arrange .segmented button[aria-checked='true'] {
+    box-shadow: none;
+  }
   .search {
-    top: 44px;
+    top: 92px;
     width: calc(100vw - 32px);
   }
   .results {
