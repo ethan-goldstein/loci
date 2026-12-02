@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AROUND, ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeAround, aroundScale, arrangeNote, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
+import { AROUND, ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeAround, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
 import type { ArrangeInput, Arrangement } from '../../web/arrange.ts';
 
 const DAY = 24 * 3600;
@@ -703,13 +703,32 @@ describe('the around arrangement', () => {
       const m = a.marks[k]!;
       expect(m.text).toBe(level.toFixed(2));
       expect(m.kind).toBe('tick');
-      expect(m.at[0]).toBe(0);
-      expect(m.at[1]).toBeCloseTo(scale.radius(level), 6);
-      expect(m.at[1]).toBeGreaterThan(last);
-      last = m.at[1];
+      expect(Math.hypot(m.at[0], m.at[1])).toBeCloseTo(scale.radius(level), 5);
+      expect(Math.hypot(m.at[0], m.at[1])).toBeGreaterThan(last);
+      last = Math.hypot(m.at[0], m.at[1]);
     }
     expect(a.marks.at(-1)!.text).toBe(`${scale.far.toFixed(2)} or less`);
-    expect(a.marks.at(-1)!.at[1]).toBeCloseTo(AROUND.rim, 6);
+    expect(Math.hypot(a.marks.at(-1)!.at[0], a.marks.at(-1)!.at[1])).toBeCloseTo(AROUND.rim, 5);
+  });
+
+  it('writes the ring values along the direction with the fewest chunks', () => {
+    const spoke = quietBearing(a.targets, input.n, focus);
+    for (const m of a.marks) expect(Math.atan2(m.at[1], m.at[0])).toBeCloseTo(spoke, 5);
+    // No other of the 24 directions has fewer chunks within its slice.
+    const within = (bearing: number) => {
+      let c = 0;
+      for (let i = 0; i < input.n; i++) {
+        if (i === focus) continue;
+        const d = Math.atan2(point(a, i)[1], point(a, i)[0]) - bearing;
+        if (Math.abs(Math.atan2(Math.sin(d), Math.cos(d))) < Math.PI / 24) c++;
+      }
+      return c;
+    };
+    const quiet = within(spoke);
+    for (let s = 0; s < 24; s++) expect(quiet).toBeLessThanOrEqual(within(-Math.PI + ((s + 0.5) / 24) * 2 * Math.PI) + 1);
+    // With nothing to avoid, the values go straight up, give or take half a slice.
+    const up = quietBearing(new Float32Array(0), 0, -1);
+    expect(Math.abs(up - Math.PI / 2)).toBeLessThanOrEqual(Math.PI / 24 + 1e-9);
   });
 
   it('handles one chunk, no map, broken numbers and everything equally alike', () => {

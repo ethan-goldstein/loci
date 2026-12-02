@@ -586,6 +586,35 @@ export function aroundScale(n: number, around: AroundInput): { near: number; far
   return { near, far, radius: (sim) => AROUND.inner + (AROUND.rim - AROUND.inner) * Math.min(1, Math.max(0, (near - sim) / span)) };
 }
 
+/** How many directions are tried for the ring labels. */
+const SPOKES = 24;
+
+/**
+ * The direction with the fewest chunks along it, so the ring labels cover as little as they can.
+ * Between equally quiet directions the one nearest straight up wins.
+ */
+export function quietBearing(targets: ArrayLike<number>, n: number, skip: number): number {
+  const count = new Uint32Array(SPOKES);
+  for (let i = 0; i < n; i++) {
+    if (i === skip) continue;
+    const a = Math.atan2(targets[i * 3 + 1]!, targets[i * 3]!);
+    const s = Math.min(SPOKES - 1, Math.floor(((a + Math.PI) / (2 * Math.PI)) * SPOKES));
+    count[s] = count[s]! + 1;
+  }
+  let best = 0;
+  let bestScore = Infinity;
+  for (let s = 0; s < SPOKES; s++) {
+    const mid = -Math.PI + ((s + 0.5) / SPOKES) * 2 * Math.PI;
+    const fromUp = Math.abs(Math.atan2(Math.sin(mid - Math.PI / 2), Math.cos(mid - Math.PI / 2)));
+    const score = count[s]! + fromUp * 1e-3;
+    if (score < bestScore) {
+      bestScore = score;
+      best = s;
+    }
+  }
+  return -Math.PI + ((best + 0.5) / SPOKES) * 2 * Math.PI;
+}
+
 /**
  * What else is like this: the selected chunk sits in the middle and every other chunk is placed
  * by how alike it is, nearest first. Distance from the centre is unlikeness, on one straight
@@ -613,13 +642,16 @@ export function arrangeAround(input: ArrangeInput, _aspect: number, around: Arou
   const marks: Mark[] = [];
   const lines: number[] = [];
   if (n > 1) {
+    // The values are written along one spoke, the quietest one, where they sit on the fewest chunks.
+    const spoke = quietBearing(targets, n, focus);
+    const along = (r: number): [number, number, number] => [r * Math.cos(spoke), r * Math.sin(spoke), 0];
     for (const level of ringLevels(scale.near, scale.far)) {
       const r = scale.radius(level);
       ring(0, 0, r, lines, 96);
-      marks.push({ text: level.toFixed(2), at: [0, r, 0], kind: 'tick', anchor: 'middle' });
+      marks.push({ text: level.toFixed(2), at: along(r), kind: 'tick', anchor: 'middle' });
     }
     ring(0, 0, AROUND.rim, lines, 96);
-    marks.push({ text: `${scale.far.toFixed(2)} or less`, at: [0, AROUND.rim, 0], kind: 'tick', anchor: 'middle' });
+    marks.push({ text: `${scale.far.toFixed(2)} or less`, at: along(AROUND.rim), kind: 'tick', anchor: 'middle' });
   }
   // A round shape whatever the screen: unlikeness has to mean the same distance in every direction.
   const half = AROUND.rim * 1.07;

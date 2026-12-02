@@ -604,16 +604,31 @@ async function start(): Promise<void> {
   let mapAngles: { theta: number; phi: number } | null = null;
 
   /** The part of the view the panels leave free, in CSS pixels. A shape is framed inside it. */
+  /** The panels that open over the picture. */
+  const PANELS = ['detail', 'results', 'repeats', 'profile'] as const;
   const freeArea = () => {
     const narrow = window.matchMedia('(max-width: 1100px)').matches;
     const edge = (selector: string, side: 'right' | 'bottom' | 'top', fallback: number) => {
       const rect = document.querySelector(selector)?.getBoundingClientRect();
       return rect && rect.height > 0 ? rect[side] : fallback;
     };
-    const left = narrow ? 16 : edge('.left', 'right', 216) + 24;
-    const right = viewW - (narrow ? 16 : 24);
+    let left = narrow ? 16 : edge('.left', 'right', 216) + 24;
+    let right = viewW - (narrow ? 16 : 24);
     const top = edge('#search-form', 'bottom', 110) + 18;
-    const bottom = edge('.timeline', 'top', viewH - 130) - 18;
+    let bottom = edge('.timeline', 'top', viewH - 130) - 18;
+    if (arrange === 'around') {
+      // Around is looked at with the selected chunk's panel open, so it keeps clear of whatever
+      // panels are open: beside them on a wide screen, above them on a narrow one.
+      for (const id of PANELS) {
+        const panel = document.getElementById(id);
+        if (!panel || panel.hidden) continue;
+        const rect = panel.getBoundingClientRect();
+        if (rect.height === 0) continue;
+        if (narrow) bottom = Math.min(bottom, Math.max(top + 150, rect.top - 14));
+        else if (rect.left + rect.width / 2 < viewW / 2) left = Math.max(left, rect.right + 18);
+        else right = Math.min(right, rect.left - 18);
+      }
+    }
     // A window too small for its panels still gets something to draw in.
     const w = Math.max(120, right - left);
     const h = Math.max(120, bottom - top);
@@ -629,7 +644,7 @@ async function start(): Promise<void> {
     const tan = Math.tan((camera.fov * Math.PI) / 360);
     const tall = shape.box.halfH / (tan * (free.h / Math.max(1, viewH)));
     const wide = shape.box.halfW / (tan * camera.aspect * (free.w / Math.max(1, viewW)));
-    const distance = Math.min(13.5, 1.08 * Math.max(tall, wide));
+    const distance = Math.min(25, 1.08 * Math.max(tall, wide));
     const angles = shape.faceOn ? { theta: 0, phi: Math.PI / 2 } : {};
     rig.setHome(ORIGIN, distance, angles);
     rig.focus(ORIGIN, distance, { ...angles, instant });
@@ -710,11 +725,29 @@ async function start(): Promise<void> {
       const sims = await similar(particle, aroundAbort.signal);
       if (sims.length !== manifest.n) throw new Error('The answer does not match the corpus');
       around = { focus: particle, sims };
+      if (thread < 0) {
+        // A search's path belongs to the map it was walked on. Its answers keep their glow here,
+        // and nothing else is dimmed: this view is about every chunk, not only the answers.
+        trace.clear();
+        cloud.setGlow(
+          [...hitSet].map((h) => [h, 1] as [number, number]),
+          false,
+        );
+      }
       setArrange('around', { again: true });
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) hud.setArrangeNote('Could not work out what is like this point. Try again in a moment.');
     }
   };
+
+  // A panel opening or closing changes the room around has; the camera follows, the shape stays.
+  const panelWatch = new MutationObserver(() => {
+    if (arrange === 'around') frameShape(reducedMotion);
+  });
+  for (const id of PANELS) {
+    const panel = document.getElementById(id);
+    if (panel) panelWatch.observe(panel, { attributes: true, attributeFilter: ['hidden'] });
+  }
 
   /** A tab or a number key asks for an arrangement. "around" needs a selected point first. */
   const requestArrange = (name: ArrangeName) => {

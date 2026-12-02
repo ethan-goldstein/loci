@@ -40,7 +40,8 @@ export class OrbitRig {
   private lastX = 0;
   private lastY = 0;
   private readonly minDistance = 0.25;
-  private readonly maxDistance = 14;
+  /** Far enough to fit a whole arrangement into the little room a phone leaves beside an open panel. */
+  private readonly maxDistance = 26;
   private readonly cleanup: (() => void)[] = [];
 
   constructor(camera: THREE.PerspectiveCamera, el: HTMLElement) {
