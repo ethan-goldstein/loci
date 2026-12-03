@@ -376,6 +376,78 @@ test('arrange by: each conversation becomes a disc, in the order they began', as
   expect(errors).toEqual([]);
 });
 
+test('arrange by: a 24-hour dial, the time of day round it and the date outward', async ({ page }) => {
+  test.slow(); // a glide and a page load on a software renderer
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const canvas = page.locator(stage);
+  await page.keyboard.press('6');
+  await expect(canvas).toHaveAttribute('data-arrange', 'clock');
+  await expect(page.locator(tab('clock'))).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#arrange-note')).toContainText('24-hour dial');
+  // The demo store is read by Greenwich's clock, so the dial is the same on every machine.
+  await expect(page.locator('#arrange-note')).toContainText('in UTC');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#labels')).toBeHidden();
+
+  // Flat, round, and inside the box.
+  const [halfW, halfH] = (await canvas.getAttribute('data-extent'))!.split(',').map(Number) as [number, number];
+  expect(halfW).toBe(halfH);
+  const flat = await spread(page);
+  expect(flat.maxZ).toBeLessThan(1e-3);
+  expect(flat.maxX).toBeLessThanOrEqual(halfW + 1e-3);
+  expect(flat.maxY).toBeLessThanOrEqual(halfH + 1e-3);
+
+  // Every particle sits at its own time of day, give or take the room a busy hour needs, and
+  // the oldest are nearer the centre than the newest.
+  const dial = await page.evaluate(() => {
+    const { cloud, meta } = (window as unknown as { __loci: { cloud: { n: number; positions: Float32Array }; meta: ArrayLike<number> } }).__loci;
+    const p = cloud.positions;
+    const late: number[] = [];
+    const radius = (i: number) => Math.hypot(p[i * 4]!, p[i * 4 + 1]!);
+    let early = 0;
+    let recent = 0;
+    const tenth = Math.floor(cloud.n / 10);
+    for (let i = 0; i < cloud.n; i++) {
+      const shown = (((Math.atan2(p[i * 4]!, p[i * 4 + 1]!) / (2 * Math.PI)) * 24) % 24 + 24) % 24;
+      const said = (meta[i * 3]! % 86400) / 3600;
+      late.push(Math.min(Math.abs(shown - said), 24 - Math.abs(shown - said)));
+      if (i < tenth) early += radius(i) / tenth;
+      if (i >= cloud.n - tenth) recent += radius(i) / tenth;
+    }
+    late.sort((a, b) => a - b);
+    return { median: late[late.length >> 1]!, worst: late[late.length - 1]!, early, recent };
+  });
+  expect(dial.median).toBeLessThan(0.15);
+  expect(dial.worst).toBeLessThan(1.5);
+  expect(dial.recent).toBeGreaterThan(dial.early * 1.5);
+
+  // The quarters of the day and the months are text, not buttons: nothing here stands for a project.
+  const ticks = page.locator('#marks .mark-tick');
+  for (const hour of ['0h', '6h', '12h', '18h']) await expect(ticks.filter({ hasText: new RegExp(`^${hour}$`) })).toHaveCount(1);
+  expect(await ticks.count()).toBeGreaterThan(6);
+  await expect(page.locator('#marks button')).toHaveCount(0);
+
+  // A chunk can still be found and opened here.
+  await page.locator('#q').fill('sourdough starter');
+  await page.locator('#q').press('Enter');
+  await expect(page.locator('#results-list li')).toHaveCount(12);
+  await page.keyboard.press('Escape');
+
+  // Remembered, and it can be asked for in the address.
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'clock');
+  await page.keyboard.press('1');
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await page.goto('/?debug#view=clock');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'clock');
+  expect(errors).toEqual([]);
+});
+
 test('arrange by: around the selected point, by how alike everything is', async ({ page }) => {
   test.slow(); // two glides and three page loads on a software renderer
   const errors: string[] = [];

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AROUND, ARRANGE, LANES, SAVED_ARRANGE, WEEK, arrangeAround, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, claimOrder, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
+import { AROUND, ARRANGE, CLOCK, LANES, SAVED_ARRANGE, WEEK, arrangeAround, arrangeClock, clockDial, clockRadius, utcHour, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, claimOrder, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
 import type { ArrangeInput, Arrangement } from '../../web/arrange.ts';
 
 const DAY = 24 * 3600;
@@ -950,7 +950,150 @@ describe('the around arrangement', () => {
   });
 });
 
+describe('the clock arrangement', () => {
+  const input = history(4000, 120, 3);
+  const HOUR = 3600;
+  /** How far round the dial a chunk sits, as an hour of the day: 0 at the top, clockwise. */
+  const hourAt = (a: Arrangement, i: number) => {
+    const [x, y] = point(a, i);
+    return (((Math.atan2(x, y) / (2 * Math.PI)) * 24) % 24 + 24) % 24;
+  };
+  const radiusAt = (a: Arrangement, i: number) => Math.hypot(point(a, i)[0], point(a, i)[1]);
+  /** The gap between two hours of the day, the short way round. */
+  const apart = (a: number, b: number) => Math.min(Math.abs(a - b), 24 - Math.abs(a - b));
+
+  it('reads the hour of a moment in Greenwich, never reaching 24', () => {
+    expect(utcHour(START)).toBe(0);
+    expect(utcHour(START + 13.5 * HOUR)).toBeCloseTo(13.5, 9);
+    expect(utcHour(START + DAY - 1)).toBeLessThan(24);
+    expect(utcHour(-HOUR)).toBeCloseTo(23, 9); // before 1970 still has a time of day
+  });
+
+  it('cuts the dial into seats a point wide and a point deep, several to a chunk', () => {
+    for (const n of [0, 1, 300, 4000, 40_000, 400_000]) {
+      const dial = clockDial(n);
+      let seats = 0;
+      for (let j = 0; j < dial.rings; j++) {
+        expect(dial.radius(j)).toBeGreaterThan(CLOCK.hole);
+        expect(dial.radius(j)).toBeLessThan(CLOCK.rim);
+        expect((2 * Math.PI * dial.radius(j)) / dial.seats(j)).toBeGreaterThanOrEqual(dial.pitch - 1e-9);
+        seats += dial.seats(j);
+      }
+      expect((CLOCK.rim - CLOCK.hole) / dial.rings).toBeGreaterThanOrEqual(dial.pitch - 1e-9);
+      if (n <= 40_000) expect(seats).toBeGreaterThan(n * 3);
+    }
+  });
+
+  it('is flat, finite, round, the same every time, and sized for its own points', () => {
+    const a = arrangeClock(input, 1.6);
+    expectInsideBox(a, input.n);
+    expect(a.faceOn).toBe(true);
+    expect(a.pitch).toBeGreaterThan(0);
+    expect(a.box.halfW).toBe(a.box.halfH);
+    expect(arrangeClock(input, 0.6).box).toEqual(a.box); // a dial is round on a phone too
+    expect(Array.from(arrangeClock(input, 1.6).targets)).toEqual(Array.from(a.targets));
+    for (let i = 0; i < input.n; i++) {
+      expect(point(a, i)[2]).toBe(0);
+      expect(radiusAt(a, i)).toBeGreaterThan(CLOCK.hole);
+      expect(radiusAt(a, i)).toBeLessThan(CLOCK.rim);
+    }
+  });
+
+  it('gives no two chunks the same seat', () => {
+    const a = arrangeClock(input, 1.6);
+    const seats = new Set(Array.from({ length: input.n }, (_, i) => `${point(a, i)[0].toFixed(5)},${point(a, i)[1].toFixed(5)}`));
+    expect(seats.size).toBe(input.n);
+  });
+
+  it('puts the time of day round the dial and the date outward, when there is room', () => {
+    // One chunk a day at a different time each day: nothing ever has to give way.
+    const rand = rng(3);
+    const ts = Uint32Array.from({ length: 90 }, (_, day) => START + day * DAY + Math.floor(rand() * DAY));
+    const sparse: ArrangeInput = { n: 90, ts, project: new Uint32Array(90), projectNames: ['only'] };
+    const a = arrangeClock(sparse, 1.6);
+    const dial = clockDial(90);
+    for (let i = 0; i < 90; i++) {
+      const r = radiusAt(a, i);
+      // Within half a seat of its hour, and within half a ring of its date.
+      expect(apart(hourAt(a, i), utcHour(ts[i]!)) * ((2 * Math.PI * r) / 24)).toBeLessThanOrEqual(dial.pitch * 0.6);
+      expect(Math.abs(r - clockRadius(ts[i]!, ts[0]!, ts[89]!))).toBeLessThanOrEqual(((CLOCK.rim - CLOCK.hole) / dial.rings) * 0.5 + 1e-6);
+      if (i > 0) expect(r).toBeGreaterThanOrEqual(radiusAt(a, i - 1) - 1e-6);
+    }
+  });
+
+  it('thickens a busy sitting where it is, without moving it round the dial or across the months', () => {
+    // 400 chunks in one hour, in the middle of an otherwise ordinary history.
+    const at = START + 60 * DAY + 14 * HOUR;
+    const burst = Array.from({ length: 400 }, (_, i) => at + i * 9);
+    const ts = Uint32Array.from([...Array.from(input.ts as Uint32Array), ...burst].sort((p, q) => p - q));
+    const busy: ArrangeInput = { n: ts.length, ts, project: new Uint32Array(ts.length), projectNames: ['only'] };
+    const a = arrangeClock(busy, 1.6);
+    const seats = new Set(Array.from({ length: busy.n }, (_, i) => `${point(a, i)[0].toFixed(5)},${point(a, i)[1].toFixed(5)}`));
+    expect(seats.size).toBe(busy.n);
+    const radii = new Set<string>();
+    for (let i = 0; i < busy.n; i++) {
+      if (ts[i]! < at || ts[i]! >= at + HOUR) continue;
+      // A tenth of this small history in one hour is a blob some twenty seats across: still the
+      // early afternoon, still about the middle of the four months.
+      expect(apart(hourAt(a, i), utcHour(ts[i]!))).toBeLessThan(1);
+      expect(Math.abs(radiusAt(a, i) - clockRadius(ts[i]!, ts[0]!, ts[busy.n - 1]!))).toBeLessThan(0.2);
+      radii.add(radiusAt(a, i).toFixed(4));
+    }
+    expect(radii.size).toBeGreaterThan(2); // more than one ring deep: the arc got thicker
+  });
+
+  it('turns with the clock it is given', () => {
+    const noon: ArrangeInput = { n: 1, ts: Uint32Array.of(START + 12 * HOUR), project: Uint32Array.of(0), projectNames: ['only'] };
+    expect(hourAt(arrangeClock(noon, 1.6), 0)).toBeCloseTo(12, 0);
+    // The same moment read by a clock six hours ahead is six in the evening: a quarter turn on.
+    const ahead = arrangeClock({ ...noon, hourOf: (t) => (utcHour(t) + 6) % 24 }, 1.6);
+    expect(hourAt(ahead, 0)).toBeCloseTo(18, 0);
+    expect(point(ahead, 0)[0]).toBeLessThan(0); // 18h is on the left
+  });
+
+  it('names the quarters of the day outside the rim and rings the months', () => {
+    const a = arrangeClock(input, 1.6);
+    const at = (text: string) => a.marks.find((m) => m.text === text)!.at;
+    expect(at('0h')[1]).toBeGreaterThan(CLOCK.rim);
+    expect(at('12h')[1]).toBeLessThan(-CLOCK.rim);
+    expect(at('6h')[0]).toBeGreaterThan(CLOCK.rim);
+    expect(at('18h')[0]).toBeLessThan(-CLOCK.rim);
+    for (const m of a.marks) {
+      expect(m.kind).toBe('tick');
+      expect(Math.abs(m.at[0])).toBeLessThanOrEqual(a.box.halfW);
+      expect(Math.abs(m.at[1])).toBeLessThanOrEqual(a.box.halfH);
+    }
+    // Four months of history: a ring for each month that begins inside it, later ones further out.
+    const dates = a.marks.filter((m) => !/^\d+h$/.test(m.text));
+    expect(dates.length).toBeGreaterThanOrEqual(3);
+    const radii = dates.map((m) => Math.hypot(m.at[0], m.at[1]));
+    for (const [i, r] of radii.entries()) {
+      expect(r).toBeGreaterThan(CLOCK.hole);
+      expect(r).toBeLessThan(CLOCK.rim);
+      if (i > 0) expect(r).toBeGreaterThan(radii[i - 1]!);
+    }
+  });
+
+  it('handles nothing, one chunk, and far more said in one second than a spoke can seat', () => {
+    const none = arrangeClock(history(0, 1, 1), 1.6);
+    expectInsideBox(none, 0);
+    expect(none.marks.map((m) => m.text)).toEqual(['0h', '6h', '12h', '18h']);
+    expectInsideBox(arrangeClock(history(1, 1, 1), 1.6), 1);
+    const at = Uint32Array.from({ length: 600 }, () => START + 9 * HOUR);
+    const once = arrangeClock({ n: 600, ts: at, project: new Uint32Array(600), projectNames: ['only'] }, 1.6);
+    expectInsideBox(once, 600);
+    expect(new Set(Array.from({ length: 600 }, (_, i) => `${point(once, i)[0].toFixed(5)},${point(once, i)[1].toFixed(5)}`)).size).toBe(600);
+    // More than every seat in reach: the rest share, and the picture is still finite.
+    expectInsideBox(arrangeClock({ n: 6000, ts: Uint32Array.from({ length: 6000 }, () => START), project: new Uint32Array(6000), projectNames: ['only'] }, 1.6), 6000);
+  });
+});
+
 describe('the line under the tabs', () => {
+  it('says whose clock the dial reads', () => {
+    expect(arrangeNote('clock', history(10, 30, 2))).toContain('in UTC');
+    expect(arrangeNote('clock', { ...history(10, 30, 2), zone: 'local time' })).toContain('in local time');
+  });
+
   it('says what each arrangement shows, with the real bar width', () => {
     expect(arrangeNote('around', history(10, 30, 2))).toContain('more alike');
     expect(arrangeNote('sessions', talked(history(600, 30, 2), 20))).toMatch(/one disc per conversation.*\d+ conversations, the longest \d+ chunks/);

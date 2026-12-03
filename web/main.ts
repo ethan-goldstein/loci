@@ -8,7 +8,7 @@ import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
 import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search, similar } from './api.ts';
 import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse, TraceStep } from './api.ts';
-import { ARRANGE, arrangeAround, arrangeNote, arrangeProjects, arrangeSessions, arrangeTimeline, boxFor } from './arrange.ts';
+import { ARRANGE, arrangeAround, arrangeClock, arrangeNote, arrangeProjects, arrangeSessions, arrangeTimeline, boxFor, localHour, utcHour } from './arrange.ts';
 import type { ArrangeInput, ArrangeName, Arrangement, Lettering } from './arrange.ts';
 import { Cloud } from './Cloud.ts';
 import { Hud } from './hud.ts';
@@ -585,7 +585,18 @@ async function start(): Promise<void> {
   let fitted = false;
 
   // --- arrangements: other ways to lay the same particles out ------------------------------------
-  const arrangeInput: ArrangeInput = { n: manifest.n, ts, project: projectOf, projectNames: manifest.projects.map((p) => p.name), unsorted: manifest.unsorted, home: corpus.home, session: corpus.session };
+  const arrangeInput: ArrangeInput = {
+    n: manifest.n,
+    ts,
+    project: projectOf,
+    projectNames: manifest.projects.map((p) => p.name),
+    unsorted: manifest.unsorted,
+    home: corpus.home,
+    session: corpus.session,
+    // Your own history is read by your own clock. The demo is read by Greenwich's, so it looks the same to everyone.
+    hourOf: manifest.demo ? utcHour : localHour,
+    zone: manifest.demo ? 'UTC' : 'local time',
+  };
   /** Works out where every particle goes in an arrangement. Null for the map, which has its own places. */
   /** What "around" is centred on, and how alike that chunk is to every other. Kept so the shape can be rebuilt. */
   let around: { focus: number; sims: Float32Array } | null = null;
@@ -619,15 +630,20 @@ async function start(): Promise<void> {
   };
   const build = (name: ArrangeName, free: { w: number; h: number }): Arrangement | null => {
     const aspect = free.w / free.h;
-    return name === 'timeline'
-      ? arrangeTimeline(arrangeInput, aspect)
-      : name === 'projects'
-        ? arrangeProjects(arrangeInput, aspect, lettering(free))
-        : name === 'sessions'
-          ? arrangeSessions(arrangeInput, aspect)
-          : name === 'around' && around
-            ? arrangeAround(arrangeInput, aspect, around)
-            : null;
+    switch (name) {
+      case 'timeline':
+        return arrangeTimeline(arrangeInput, aspect);
+      case 'projects':
+        return arrangeProjects(arrangeInput, aspect, lettering(free));
+      case 'sessions':
+        return arrangeSessions(arrangeInput, aspect);
+      case 'around':
+        return around ? arrangeAround(arrangeInput, aspect, around) : null;
+      case 'clock':
+        return arrangeClock(arrangeInput, aspect);
+      default:
+        return null; // the map has its own places
+    }
   };
   /** The proportions and the width of the free area the current shape was built for. */
   let shapeAspect = 1;

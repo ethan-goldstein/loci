@@ -259,6 +259,12 @@ test('arrange by: every arrangement is laid out in the page, with no server', as
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
   await expect(page.locator('#marks .mark-tick').last()).toHaveText(/or less$/);
   await page.keyboard.press('Escape');
+  // A 24-hour dial, read by Greenwich's clock so every visitor sees the same one.
+  await page.keyboard.press('6');
+  await expect(canvas).toHaveAttribute('data-arrange', 'clock');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#arrange-note')).toContainText('in UTC');
+  await expect(page.locator('#marks .mark-tick').filter({ hasText: /^12h$/ })).toHaveCount(1);
   await page.keyboard.press('1');
   await expect(canvas).toHaveAttribute('data-arrange', 'map');
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
@@ -309,6 +315,16 @@ test('fits a phone screen', async ({ page }) => {
   await expect(page.locator(stage)).toHaveAttribute('data-arrange', 'sessions');
   await expect(page.locator(stage)).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
   await expect.poll(async () => page.locator('#marks .mark-tick').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBeGreaterThan(5);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  // The dial is past the edge of the row of views: its tile scrolls into reach, and all four
+  // quarters of the day are on screen round it.
+  await page.locator('#arrange-modes button[data-arrange="clock"]').click();
+  await expect(page.locator(stage)).toHaveAttribute('data-arrange', 'clock');
+  await expect(page.locator(stage)).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  const tile = await page.locator('#arrange-modes button[data-arrange="clock"]').boundingBox();
+  expect(tile!.x).toBeGreaterThanOrEqual(0);
+  expect(tile!.x + tile!.width).toBeLessThanOrEqual(390);
+  await expect.poll(async () => page.locator('#marks .mark-tick').evaluateAll((els) => els.filter((e) => /^\d+h$/.test(e.textContent ?? '') && Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBe(4);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
   await page.locator('#q').fill('satellite orbit');

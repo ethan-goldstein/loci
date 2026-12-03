@@ -12,11 +12,11 @@
  */
 
 /** Every arrangement the viewer offers, in the order of its tabs and of the keys 1 to 9. */
-export const ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'around'] as const;
+export const ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'around', 'clock'] as const;
 export type ArrangeName = (typeof ARRANGE)[number];
 
 /** The ones that can be remembered or asked for in the address: they need nothing selected. */
-export const SAVED_ARRANGE = ['map', 'timeline', 'projects', 'sessions'] as const;
+export const SAVED_ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'clock'] as const;
 export type SavedArrange = (typeof SAVED_ARRANGE)[number];
 
 export function isArrange(value: unknown): value is ArrangeName {
@@ -57,6 +57,8 @@ export function claimOrder(marks: readonly Mark[]): number[] {
 export interface Box {
   halfW: number;
   halfH: number;
+  /** How far the shape reaches towards and away from the viewer. Left out for a flat shape. */
+  halfD?: number;
 }
 
 export interface Arrangement {
@@ -64,6 +66,11 @@ export interface Arrangement {
   targets: Float32Array;
   /** Every target lies inside this box, centred on the origin. */
   box: Box;
+  /**
+   * For a shape with depth: the angle to look at it from. `phi` is measured down from straight
+   * above, so a quarter turn is level with it. The viewer may still turn it as they like.
+   */
+  view?: { theta?: number; phi?: number };
   /**
    * For rows and columns: the gap between neighbouring points, which sets how large and how
    * bright each one is drawn. Zero for a shape that is a cloud, not a grid; it is drawn as the
@@ -92,6 +99,14 @@ export interface ArrangeInput {
   home?: ArrayLike<number>;
   /** Which conversation each particle belongs to. Without it the whole history counts as one. */
   session?: ArrayLike<number>;
+  /**
+   * The hour of the day of a moment, for the clock. It is handed in, not worked out here, so the
+   * same history lays out the same way on every machine that is given the same rule. Greenwich's
+   * hours when left out.
+   */
+  hourOf?: HourOf;
+  /** Whose clock `hourOf` reads, as it is said after "times are in": "UTC", "local time". */
+  zone?: string;
 }
 
 /** The box an arrangement fills on a screen whose free area is `aspect` times as wide as tall. */
@@ -779,8 +794,157 @@ export function arrangeAround(input: ArrangeInput, _aspect: number, around: Arou
   return { targets, box: { halfW: half, halfH: half }, pitch, faceOn: true, marks, lines: Float32Array.from(lines) };
 }
 
+// ---- clock ------------------------------------------------------------------------------------
+
+/** The hour of the day a moment falls in, with its fraction: 0 up to, but not including, 24. */
+export type HourOf = (unixSeconds: number) => number;
+
+/** Hours by the clock in Greenwich. The public demo uses it, so every visitor sees the same dial. */
+export const utcHour: HourOf = (t) => (((t % 86400) + 86400) % 86400) / 3600;
+
+/** Hours by the clock on this computer, daylight saving included. */
+export const localHour: HourOf = (t) => {
+  const d = new Date(t * 1000);
+  return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+};
+
+/** The dial: the oldest chunk sits on the edge of the hole in the middle, the newest on the rim. */
+export const CLOCK = { hole: 0.42, rim: 1.5 } as const;
+
+/** How far from the centre a moment sits on the dial. */
+export function clockRadius(t: number, t0: number, t1: number): number {
+  const span = Math.max(1, t1 - t0);
+  return CLOCK.hole + (CLOCK.rim - CLOCK.hole) * Math.min(1, Math.max(0, (t - t0) / span));
+}
+
+/**
+ * The dial as places a chunk can sit: rings one point apart from the hole to the rim, each cut
+ * into as many seats as fit round it, so every seat is about a point wide and a point deep.
+ */
+export interface Dial {
+  /** The gap between neighbouring seats, which is also how large a point is drawn. */
+  pitch: number;
+  rings: number;
+  /** How far ring `j` is from the centre. */
+  radius: (ring: number) => number;
+  /** How many seats ring `j` has. */
+  seats: (ring: number) => number;
+}
+
+/** The seats of a dial for `n` chunks: about five seats to a chunk, so busy hours have room to thicken. */
+export function clockDial(n: number): Dial {
+  const area = Math.PI * (CLOCK.rim ** 2 - CLOCK.hole ** 2);
+  const pitch = Math.min(0.022, Math.max(0.0065, 0.44 * Math.sqrt(area / Math.max(1, n))));
+  const rings = Math.max(1, Math.floor((CLOCK.rim - CLOCK.hole) / pitch));
+  const gap = (CLOCK.rim - CLOCK.hole) / rings;
+  const radius = (ring: number) => CLOCK.hole + (ring + 0.5) * gap;
+  return { pitch, rings, radius, seats: (ring) => Math.max(1, Math.floor((2 * Math.PI * radius(ring)) / pitch)) };
+}
+
+/** How many seats away, at most, a chunk looks for a free one before it shares its own. */
+export const CLOCK_REACH = 24;
+
+/**
+ * Every step of up to `CLOCK_REACH` seats, as pairs (rings outward, seats round), nearest first.
+ * Of two equally near, the one that keeps the time of day comes first, then the later date.
+ */
+const CLOCK_STEPS = (() => {
+  const steps: [number, number][] = [];
+  for (let d = -CLOCK_REACH; d <= CLOCK_REACH; d++) for (let a = -CLOCK_REACH; a <= CLOCK_REACH; a++) steps.push([d, a]);
+  steps.sort((p, q) => p[0] ** 2 + p[1] ** 2 - (q[0] ** 2 + q[1] ** 2) || Math.abs(p[1]) - Math.abs(q[1]) || q[0] - p[0] || q[1] - p[1]);
+  return Int8Array.from(steps.flat());
+})();
+
+/**
+ * When in the day the work happens: a 24-hour dial with midnight at the top and noon at the
+ * bottom, read clockwise. A chunk's angle is the time of day it was said and its distance from
+ * the centre is its date, oldest inside. One sitting is a short arc; a habit of late nights is a
+ * band on one side of the dial, and a change of habit is that band turning.
+ *
+ * No two chunks share a seat. A chunk takes the seat for its date and time if that is free; if
+ * not, it takes the nearest free one, a little further out or in, or a moment earlier or later.
+ * So a busy sitting becomes a thick arc, and its thickness is how much was said in it. A chunk
+ * shares a seat only if every seat within `CLOCK_REACH` of its own is taken, which takes a
+ * history far too large for the dial.
+ */
+export function arrangeClock(input: ArrangeInput, _aspect: number): Arrangement {
+  const { n, ts } = input;
+  const hourOf = input.hourOf ?? utcHour;
+  const t0 = n ? ts[0]! : 0;
+  const t1 = n ? ts[n - 1]! : 1;
+  const span = Math.max(1, t1 - t0);
+  const dial = clockDial(n);
+  const { rings, pitch } = dial;
+  const seats = new Uint32Array(rings);
+  const first = new Uint32Array(rings + 1); // where each ring's seats begin in `taken`
+  for (let j = 0; j < rings; j++) {
+    seats[j] = dial.seats(j);
+    first[j + 1] = first[j]! + seats[j]!;
+  }
+  const taken = new Uint8Array(first[rings]!);
+  const targets = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const t = ts[i]!;
+    const turn = (((hourOf(t) / 24) % 1) + 1) % 1;
+    const own = Math.min(rings - 1, Math.max(0, Math.floor(((t - t0) / span) * rings)));
+    // One step round the dial is one seat of the chunk's own ring, whichever ring it ends up in.
+    const stride = 1 / seats[own]!;
+    let ringAt = own;
+    let seatAt = Math.min(seats[own]! - 1, Math.floor(turn * seats[own]!));
+    for (let k = 0; k < CLOCK_STEPS.length; k += 2) {
+      const j = own + CLOCK_STEPS[k]!;
+      if (j < 0 || j >= rings) continue;
+      const round = (((turn + CLOCK_STEPS[k + 1]! * stride) % 1) + 1) % 1; // past midnight comes round again
+      const s = Math.min(seats[j]! - 1, Math.floor(round * seats[j]!));
+      if (taken[first[j]! + s]) continue;
+      ringAt = j;
+      seatAt = s;
+      break;
+    }
+    taken[first[ringAt]! + seatAt] = 1;
+    const r = dial.radius(ringAt);
+    const angle = ((seatAt + 0.5) / seats[ringAt]!) * 2 * Math.PI;
+    targets[i * 3] = r * Math.sin(angle);
+    targets[i * 3 + 1] = r * Math.cos(angle);
+  }
+
+  const marks: Mark[] = [];
+  const lines: number[] = [];
+  ring(0, 0, CLOCK.hole, lines, 72);
+  ring(0, 0, CLOCK.rim, lines, 120);
+  // The four quarters of the day, named outside the rim, and a short stroke for every hour.
+  const out = CLOCK.rim + 0.1;
+  const quarters = [
+    ['0h', 0, out, 'middle'],
+    ['6h', out, 0, 'start'],
+    ['12h', 0, -out, 'middle'],
+    ['18h', -out, 0, 'end'],
+  ] as const;
+  for (const [text, x, y, anchor] of quarters) marks.push({ text, at: [x, y, 0], kind: 'tick', anchor });
+  for (let h = 0; h < 24; h++) {
+    const a = (h / 24) * 2 * Math.PI;
+    const from = h % 6 === 0 ? CLOCK.hole : CLOCK.rim;
+    const to = CLOCK.rim + (h % 6 === 0 ? 0.045 : 0.03);
+    lines.push(from * Math.sin(a), from * Math.cos(a), 0, to * Math.sin(a), to * Math.cos(a), 0);
+  }
+  if (n > 1) {
+    // Dates are written along the quietest direction, where they sit on the fewest chunks.
+    const spoke = quietBearing(targets, n, -1);
+    for (const tick of calendarTicks(t0, t1)) {
+      const r = clockRadius(tick.t, t0, t1);
+      if (r <= CLOCK.hole + 1e-6 || r >= CLOCK.rim - 1e-6) continue;
+      ring(0, 0, r, lines, 96);
+      marks.push({ text: tick.text, at: [r * Math.cos(spoke), r * Math.sin(spoke), 0], kind: 'tick', anchor: 'middle' });
+    }
+  }
+  // A round shape whatever the screen: an hour has to be the same angle everywhere.
+  const half = CLOCK.rim * 1.17;
+  return { targets, box: { halfW: half, halfH: half }, pitch, faceOn: true, marks, lines: Float32Array.from(lines) };
+}
+
 /** One line under the tabs saying what the current arrangement shows. */
 export function arrangeNote(name: ArrangeName, input: ArrangeInput): string {
+  if (name === 'clock') return `by time of day, round a 24-hour dial with midnight at the top. Further out is a later date. Times are in ${input.zone ?? 'UTC'}.`;
   if (name === 'around') return 'around the selected chunk: the nearer the centre, the more alike. Rings are similarity, where 1 is identical. Each chunk keeps the direction it lies in on the map.';
   if (name === 'sessions') {
     const { count } = sessionDiscs(input);
