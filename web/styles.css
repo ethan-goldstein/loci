@@ -822,6 +822,49 @@ body.touring .notice {
   gap: 6px;
 }
 
+/* Saving a picture asks one thing first: with names or without. The two answers open above the button. */
+.picture {
+  position: relative;
+}
+
+.picture-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  background: rgba(9, 13, 20, 0.96);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  white-space: nowrap;
+}
+
+.picture-menu[hidden] {
+  display: none;
+}
+
+.picture-menu .ghost {
+  padding: 6px 10px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.picture-menu .ghost:hover,
+.picture-menu .ghost:focus-visible {
+  background: rgba(160, 185, 220, 0.16);
+}
+
+#save-picture[aria-expanded='true'] {
+  background: rgba(160, 185, 220, 0.16);
+  color: var(--text);
+}
+
 .chart-tip {
   white-space: normal;
   min-width: 170px;

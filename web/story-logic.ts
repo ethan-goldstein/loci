@@ -284,7 +284,7 @@ export const STORY: StoryCard[] = [
     key: 'end',
     view: 'map',
     title: 'That is the story so far',
-    body: () => ['Every number on these cards was counted in this page, from the same points you see. None of them is typed in.', 'Keys 1 to 9 switch between these views, and the row under the chart copies a link to the one you are looking at.'],
+    body: () => ['Every number on these cards was counted in this page, from the same points you see. None of them is typed in.', 'Keys 1 to 9 switch between these views. The row under the chart saves a picture of the one you are looking at, or copies a link to it.'],
   },
 ];
 

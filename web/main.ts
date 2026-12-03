@@ -18,6 +18,8 @@ import { Labels } from './Labels.ts';
 import { Marks } from './Marks.ts';
 import { OrbitRig } from './OrbitRig.ts';
 import type { ColorMode } from './palette.ts';
+import { forPicture, litShare, paint, paintCaption, pictureCaption, pictureCrop, pictureName } from './picture.ts';
+import type { PictureType } from './picture.ts';
 import { hourBin, storyCards, storyFacts } from './story-logic.ts';
 import type { StoryCard, StoryExtra } from './story-logic.ts';
 import { setupTour } from './tour.ts';
@@ -425,6 +427,7 @@ async function start(): Promise<void> {
     },
     onToggle: applyToggle,
     onArrange: (name) => requestArrange(name),
+    onPicture: (names) => savePicture(names),
     onCopyLink: () => {
       const link = formatHash(viewState());
       // The address bar says the same thing, so it can be copied from there where the clipboard is closed to the page.
@@ -1040,6 +1043,98 @@ async function start(): Promise<void> {
     syncAddress();
   };
 
+
+  // --- a picture of the view --------------------------------------------------------------------
+  // Made here, from what is on screen: the canvas, and over it the same names, dates and numbers
+  // the page writes there. It is handed to the browser to save. Nothing is sent anywhere.
+  /** How the text over the particles is set, read from the page so the picture matches the screen. */
+  const pictureType = (): PictureType => {
+    const probe = document.createElement('span');
+    probe.className = 'mark mark-name';
+    (document.getElementById('marks') as HTMLElement).append(probe);
+    const style = getComputedStyle(probe);
+    const root = getComputedStyle(document.documentElement);
+    const type: PictureType = {
+      family: style.fontFamily,
+      size: parseFloat(style.fontSize) || 10.5,
+      spacing: parseFloat(style.letterSpacing) || 0,
+      weight: style.fontWeight || '400',
+      text: style.color,
+      muted: root.getPropertyValue('--muted').trim() || style.color,
+      plate: style.backgroundColor,
+      accent: root.getPropertyValue('--accent').trim() || style.color,
+    };
+    probe.remove();
+    return type;
+  };
+  /** The colour the canvas is cleared to, which is all a picture of nothing would be. */
+  const CLEAR = [3, 4, 7] as const;
+  /** Room under the picture for a line saying what it is of, in CSS pixels. */
+  const CAPTION = 30;
+  /** What the last picture had written on it. Kept for the tests, which cannot read a picture. */
+  let pictured: { names: boolean; texts: string[] } | null = null;
+  const savePicture = (names: boolean) => {
+    const ratio = canvas.width / Math.max(1, viewW);
+    const kept = forPicture([...labels.drawn(), ...marks.drawn()], names);
+    const crop = pictureCrop({ w: viewW, h: viewH }, freeArea(), !shape, kept);
+    const out = document.createElement('canvas');
+    const w = Math.max(1, Math.round(crop.w * ratio));
+    const h = Math.max(1, Math.round(crop.h * ratio));
+    out.width = w;
+    out.height = h + Math.round(CAPTION * ratio);
+    const brush = out.getContext('2d');
+    if (!brush) {
+      hud.notify('this browser could not make the picture.');
+      return;
+    }
+    // A canvas keeps what it drew only until the browser has shown it. So the view is drawn again
+    // now and read at once, and if that still came out as bare background it is tried once more.
+    let lit = 0;
+    for (let attempt = 0; attempt < 2 && lit === 0; attempt++) {
+      if (composer) composer.render(0);
+      else renderer.render(scene, camera);
+      brush.setTransform(1, 0, 0, 1, 0, 0);
+      brush.fillStyle = '#030407';
+      brush.fillRect(0, 0, out.width, out.height);
+      brush.drawImage(canvas, Math.round(crop.x * ratio), Math.round(crop.y * ratio), w, h, 0, 0, w, h);
+      lit = litShare(brush.getImageData(0, 0, w, h).data, CLEAR, 8);
+    }
+    // From here on the brush works in the page's own pixels, measured from the corner of the view.
+    brush.setTransform(ratio, 0, 0, ratio, -crop.x * ratio, -crop.y * ratio);
+    const type = pictureType();
+    const painted = paint(brush, kept, type);
+    // The caption owns up to anything that narrows the view: one project shown alone, or the slider pulled back.
+    const alone = hud.focusedProject;
+    const line = pictureCaption(arrange, manifest.n, {
+      ...(alone !== null ? { project: names ? (manifest.projects.find((p) => p.index === alone)?.name ?? null) : null } : {}),
+      ...(reveal < 0.9995 ? { until: document.getElementById('scrub-date')?.textContent?.trim() || undefined } : {}),
+    });
+    paintCaption(brush, { x: crop.x + 14, y: crop.y + crop.h + CAPTION / 2 - 2 }, 'LOCI', line, type);
+    canvas.dataset.pictureCaption = line;
+    pictured = { names, texts: kept.flatMap((d) => (d.note ? [d.text, d.note] : [d.text])) };
+    const file = pictureName(arrange, new Date());
+    canvas.dataset.picture = `${out.width}x${out.height}`;
+    canvas.dataset.pictureMarks = String(painted);
+    // How many of those are a project's name or a region's words. None, in a picture without names.
+    canvas.dataset.pictureNames = String(kept.filter((d) => d.kind !== 'other').length);
+    canvas.dataset.pictureLit = lit.toFixed(4);
+    out.toBlob((blob) => {
+      if (!blob) {
+        hud.notify('this browser could not make the picture.');
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      hud.notify(names ? `picture saved as ${file}, with names.` : `picture saved as ${file}, without project names or the map's words.`);
+    }, 'image/png');
+  };
+
   hud.setArrangeNote(arrangeNote('map', arrangeInput));
   canvas.dataset.arrange = 'map';
   canvas.dataset.thread = '0';
@@ -1048,7 +1143,7 @@ async function start(): Promise<void> {
   // Debug hook for tuning and tests, only with ?debug in the URL. Exposes rendering internals,
   // never conversation text.
   if (new URLSearchParams(location.search).has('debug')) {
-    (window as unknown as Record<string, unknown>).__loci = { cloud, rig, trace, fit, bloom, labels, meta, view: () => ({ arrange, shape }) };
+    (window as unknown as Record<string, unknown>).__loci = { cloud, rig, trace, fit, bloom, labels, meta, view: () => ({ arrange, shape }), pictured: () => pictured };
   }
 
   let last = performance.now();

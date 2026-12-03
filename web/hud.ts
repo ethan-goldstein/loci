@@ -32,6 +32,8 @@ export interface HudHandlers {
   onArrange: (name: ArrangeName) => void;
   /** The button that copies a link to the view as it is now. */
   onCopyLink: () => void;
+  /** A picture of the view was asked for, with project names and the map's words on it or without. */
+  onPicture: (names: boolean) => void;
 }
 
 export type ToggleName = 'labels' | 'dust' | 'glow' | 'depth';
@@ -167,6 +169,7 @@ export class Hud {
     el('open-profile').addEventListener('click', () => handlers.onProfile(el('profile').hidden));
     el('profile-close').addEventListener('click', () => handlers.onProfile(false));
     el('copy-link').addEventListener('click', () => handlers.onCopyLink());
+    this.setupPicture(handlers.onPicture);
     this.scrub.addEventListener('input', () => handlers.onReveal(Number(this.scrub.value) / 1000));
     this.playButton.addEventListener('click', () => handlers.onPlay());
     this.buildLegend();
@@ -223,6 +226,38 @@ export class Hud {
     this.noticeTimer = window.setTimeout(() => {
       box.hidden = true;
     }, 4200);
+  }
+
+  /**
+   * "save picture" asks one thing before it saves: with names or without. The two answers open
+   * above the button. Esc, the button again or a press anywhere else puts them away unanswered.
+   */
+  private setupPicture(onPicture: (names: boolean) => void): void {
+    const button = el('save-picture');
+    const menu = el('picture-menu');
+    const show = (open: boolean) => {
+      menu.hidden = !open;
+      button.setAttribute('aria-expanded', String(open));
+      if (open) menu.querySelector<HTMLButtonElement>('button')?.focus();
+    };
+    button.addEventListener('click', () => show(menu.hidden));
+    for (const choice of menu.querySelectorAll<HTMLButtonElement>('button[data-names]')) {
+      choice.addEventListener('click', () => {
+        show(false);
+        button.focus();
+        onPicture(choice.dataset.names === '1');
+      });
+    }
+    el('picture').addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || menu.hidden) return;
+      // Only the question goes away. The search, the selection and the panels stay as they are.
+      e.stopPropagation();
+      show(false);
+      button.focus();
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!menu.hidden && !(e.target instanceof Node && el('picture').contains(e.target))) show(false);
+    });
   }
 
   /** The line under the tabs: what the current arrangement shows. */

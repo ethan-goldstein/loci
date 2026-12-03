@@ -1086,6 +1086,147 @@ test('a link to the view: the address follows it, opens it again and can be copi
   expect(errors).toEqual([]);
 });
 
+/** A saved picture: the name the page gave it, whether it is a PNG, and the size its header gives. */
+async function saved(download: import('@playwright/test').Download): Promise<{ name: string; png: boolean; size: string; bytes: number }> {
+  const stream = await download.createReadStream();
+  const parts: Buffer[] = [];
+  for await (const part of stream) parts.push(part as Buffer);
+  const file = Buffer.concat(parts);
+  return { name: download.suggestedFilename(), png: file.subarray(0, 8).toString('hex') === '89504e470d0a1a0a', size: `${file.readUInt32BE(16)}x${file.readUInt32BE(20)}`, bytes: file.length };
+}
+
+test('save a picture: the view as a PNG, with names or without, made in the page', async ({ page }) => {
+  test.slow(); // three glides on a software renderer
+  const errors: string[] = [];
+  const sent: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('request', (r) => (r.method() !== 'GET' || r.postData() !== null) && sent.push(`${r.method()} ${r.url()}`));
+  await ready(page);
+  const canvas = page.locator(stage);
+  const button = page.locator('#save-picture');
+  const menu = page.locator('#picture-menu');
+  const pictured = () => page.evaluate(() => (window as unknown as { __loci: { pictured: () => { names: boolean; texts: string[] } | null } }).__loci.pictured());
+  const save = async (names: boolean) => {
+    await button.click();
+    const [download] = await Promise.all([page.waitForEvent('download'), menu.locator(`button[data-names="${names ? 1 : 0}"]`).click()]);
+    await expect(menu).toBeHidden();
+    const file = await saved(download);
+    // The file is a real picture of the size the page said it made, and it is not an empty one.
+    expect(file.png).toBe(true);
+    expect(file.size).toBe(await canvas.getAttribute('data-picture'));
+    expect(file.bytes).toBeGreaterThan(20_000);
+    expect(Number(await canvas.getAttribute('data-picture-lit'))).toBeGreaterThan(0.02);
+    const made = (await pictured())!;
+    expect(made.names).toBe(names);
+    // The page counts the names it wrote. A picture without names has none.
+    const nameCount = Number(await canvas.getAttribute('data-picture-names'));
+    if (!names) expect(nameCount).toBe(0);
+    return { file, texts: made.texts, painted: Number(await canvas.getAttribute('data-picture-marks')), names: nameCount };
+  };
+  const projects = await page.locator('#legend .name').allTextContents();
+  expect(projects).toHaveLength(6);
+  const named = (texts: string[]) => texts.filter((t) => projects.some((p) => t.toLowerCase().includes(p.toLowerCase())));
+
+  // The button asks one thing first, and Esc puts the question away without touching anything else.
+  await page.locator('#q').fill('sourdough starter hydration');
+  await page.locator('#q').press('Enter');
+  await expect(page.locator('#results')).toBeVisible();
+  await expect(menu).toBeHidden();
+  await button.click();
+  await expect(menu).toBeVisible();
+  await expect(button).toHaveAttribute('aria-expanded', 'true');
+  await expect(menu.locator('button')).toHaveText(['with names', 'without names']);
+  await expect(menu.locator('button').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(button).toBeFocused();
+  await expect(button).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#results')).toBeVisible();
+  // A press anywhere else puts it away too. Nothing has been saved yet.
+  await button.click();
+  await expect(menu).toBeVisible();
+  await page.locator('#q').click();
+  await expect(menu).toBeHidden();
+  await expect(button).toHaveAttribute('aria-expanded', 'false');
+  expect(await canvas.getAttribute('data-picture')).toBeNull();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#results')).toBeHidden();
+
+  // The map: its words are the regions' names, which come from what was said.
+  const shownLabels = () => page.locator('.cluster-label').evaluateAll((els) => els.filter((e) => Number((e as HTMLElement).style.opacity) > 0.05).map((e) => e.textContent ?? ''));
+  await expect.poll(async () => (await shownLabels()).length, { timeout: 30_000 }).toBeGreaterThan(2);
+  const everyLabel = await page.locator('.cluster-label').allTextContents();
+  const map = await save(true);
+  expect(map.file.name).toMatch(/^loci-map-\d{4}-\d{2}-\d{2}\.png$/);
+  expect(map.texts.length).toBeGreaterThan(2);
+  expect(map.painted).toBe(map.texts.length);
+  expect(map.names).toBe(map.texts.length);
+  for (const text of map.texts) expect(everyLabel).toContain(text);
+  await expect(page.locator('#notice')).toContainText(`picture saved as ${map.file.name}, with names.`);
+  // The picture is the part of the view the panels leave free, at the canvas's own sharpness, with a caption under it.
+  const [w, h] = map.file.size.split('x').map(Number) as [number, number];
+  const full = await canvas.evaluate((c) => ({ w: (c as HTMLCanvasElement).width, h: (c as HTMLCanvasElement).height, ratio: (c as HTMLCanvasElement).width / c.clientWidth }));
+  expect(w).toBeGreaterThan(full.w * 0.4);
+  expect(w).toBeLessThanOrEqual(full.w);
+  expect(h).toBeGreaterThan(full.h * 0.4);
+  expect(h).toBeLessThanOrEqual(full.h + Math.round(30 * full.ratio));
+  // Without names the map has nothing written on it at all, and it is still a picture of the points.
+  const bareMap = await save(false);
+  expect(bareMap.texts).toEqual([]);
+  expect(bareMap.painted).toBe(0);
+  await expect(page.locator('#notice')).toContainText("without project names or the map's words.");
+
+  // Islands: a name and a count under each. Without names the counts stay where the names stood.
+  await page.keyboard.press('3');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('.mark-name:visible')).toHaveCount(6);
+  const islands = await save(true);
+  expect(islands.file.name).toMatch(/^loci-projects-/);
+  expect(islands.painted).toBe(6);
+  expect(islands.names).toBe(6);
+  expect(await canvas.getAttribute('data-picture-caption')).toBe('projects · 6,000 chunks');
+  expect(named(islands.texts)).toHaveLength(6);
+  expect(islands.texts).toHaveLength(12);
+  const counts = islands.texts.filter((t) => /^[\d,]+$/.test(t));
+  expect(counts).toHaveLength(6);
+  const bareIslands = await save(false);
+  expect(bareIslands.painted).toBe(6);
+  expect(bareIslands.texts).toEqual(counts);
+  expect(named(bareIslands.texts)).toEqual([]);
+  expect(bareIslands.file.size).toBe(islands.file.size);
+
+  // The timeline: each lane's name goes and the dates under the lanes stay.
+  await page.keyboard.press('2');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  const timeline = await save(true);
+  expect(named(timeline.texts)).toHaveLength(6);
+  const bareTimeline = await save(false);
+  expect(named(bareTimeline.texts)).toEqual([]);
+  expect(bareTimeline.texts).toEqual(timeline.texts.filter((t) => !projects.includes(t)));
+  expect(bareTimeline.texts.length).toBeGreaterThan(3);
+  for (const text of bareTimeline.texts) expect(text).toMatch(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)( \d{4})?$/);
+
+  // Glow off draws the points straight to the screen, with no second pass. The picture still comes out.
+  await page.locator('#toggle-glow').click();
+  await expect(canvas).toHaveAttribute('data-glow', '0');
+  await save(true);
+
+  // A picture of part of a history says so under it, and names the project only when names are wanted.
+  await page.locator('#legend button').first().click();
+  await page.locator('#scrub').fill('500');
+  await expect(canvas).toHaveAttribute('data-reveal', '0.500');
+  const until = (await page.locator('#scrub-date').textContent())!.trim();
+  expect(until).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  await save(true);
+  expect(await canvas.getAttribute('data-picture-caption')).toBe(`timeline · 6,000 chunks · ${projects[0]} only · up to ${until}`);
+  await save(false);
+  expect(await canvas.getAttribute('data-picture-caption')).toBe(`timeline · 6,000 chunks · one project only · up to ${until}`);
+
+  // Saving sent nothing anywhere: the page only ever asked to read.
+  expect(sent).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test('the activity chart shows weekly counts, a tooltip and moves the time slider', async ({ page }) => {
   await ready(page);
   const chart = page.locator('#activity');

@@ -334,6 +334,94 @@ test('a link opens the view it was copied from, past the welcome, with no server
   expect(w.errors).toEqual([]);
 });
 
+/** A saved picture: the name the page gave it, whether it is a PNG, and the size its header gives. */
+async function saved(download: import('@playwright/test').Download): Promise<{ name: string; png: boolean; size: string; bytes: number }> {
+  const stream = await download.createReadStream();
+  const parts: Buffer[] = [];
+  for await (const part of stream) parts.push(part as Buffer);
+  const file = Buffer.concat(parts);
+  return { name: download.suggestedFilename(), png: file.subarray(0, 8).toString('hex') === '89504e470d0a1a0a', size: `${file.readUInt32BE(16)}x${file.readUInt32BE(20)}`, bytes: file.length };
+}
+
+test('a picture of the view is made in the page and sent nowhere', async ({ page }) => {
+  test.slow(); // a glide on a software renderer
+  const w = watch(page);
+  await readyPastIntro(page);
+  const canvas = page.locator(stage);
+  const button = page.locator('#save-picture');
+  const menu = page.locator('#picture-menu');
+  await expect(page.locator('#legend .name')).toHaveCount(6);
+
+  // Ties: the projects round a ring, each with its name.
+  await page.keyboard.press('8');
+  await expect(canvas).toHaveAttribute('data-arrange', 'ties');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('.mark-name:visible')).toHaveCount(6);
+  const asked = w.requests.length;
+  const save = async (names: boolean) => {
+    await button.click();
+    await expect(menu).toBeVisible();
+    const [download] = await Promise.all([page.waitForEvent('download'), menu.locator(`button[data-names="${names ? 1 : 0}"]`).click()]);
+    const file = await saved(download);
+    expect(file.png).toBe(true);
+    expect(file.size).toBe(await canvas.getAttribute('data-picture'));
+    expect(file.bytes).toBeGreaterThan(20_000);
+    expect(Number(await canvas.getAttribute('data-picture-lit'))).toBeGreaterThan(0.02);
+    // The page counts what it wrote on the picture: every piece of text, and how many of them are names.
+    return { file, written: Number(await canvas.getAttribute('data-picture-marks')), names: Number(await canvas.getAttribute('data-picture-names')) };
+  };
+  const withNames = await save(true);
+  expect(withNames.file.name).toMatch(/^loci-ties-\d{4}-\d{2}-\d{2}\.png$/);
+  expect(withNames.written).toBe(6);
+  expect(withNames.names).toBe(6);
+  // Without names, each name's share of links stays where the name stood, and no name is left.
+  const without = await save(false);
+  expect(without.written).toBe(6);
+  expect(without.names).toBe(0);
+  expect(without.file.size).toBe(withNames.file.size);
+  await expect(page.locator('#notice')).toContainText('without project names');
+
+  // Nothing was asked of any server to make either picture: the file is handed over inside the page.
+  expect(w.requests.slice(asked).filter((u) => !u.startsWith('blob:'))).toEqual([]);
+  expect(w.requests.filter((u) => u.includes('/api/'))).toEqual([]);
+  expect(w.requests.filter((u) => !u.startsWith(ORIGIN) && !u.startsWith('blob:') && !u.startsWith('data:'))).toEqual([]);
+  expect(w.errors).toEqual([]);
+});
+
+test('saving a picture on a phone: the two answers fit the screen', async ({ page }) => {
+  const w = watch(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await readyPastIntro(page);
+  const canvas = page.locator(stage);
+  const button = page.locator('#save-picture');
+  const menu = page.locator('#picture-menu');
+  await expect(button).toBeVisible();
+  await button.click();
+  await expect(menu).toBeVisible();
+  const box = (await menu.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(844);
+  // It opens above its button, so neither answer is under the finger that opened it.
+  expect(box.y + box.height).toBeLessThanOrEqual((await button.boundingBox())!.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  for (const choice of await menu.locator('button').all()) expect((await choice.boundingBox())!.height).toBeGreaterThanOrEqual(24);
+
+  const [download] = await Promise.all([page.waitForEvent('download'), menu.locator('button[data-names="0"]').click()]);
+  const file = await saved(download);
+  expect(file.png).toBe(true);
+  expect(file.size).toBe(await canvas.getAttribute('data-picture'));
+  // The picture is no wider than the screen it was taken from.
+  const ratio = await canvas.evaluate((c) => (c as HTMLCanvasElement).width / c.clientWidth);
+  expect(Number(file.size.split('x')[0])).toBeLessThanOrEqual(Math.round(390 * ratio));
+  expect(Number(file.size.split('x')[0])).toBeGreaterThan(300 * ratio);
+  expect(Number(await canvas.getAttribute('data-picture-lit'))).toBeGreaterThan(0.02);
+  await expect(menu).toBeHidden();
+  expect(w.requests.filter((u) => u.includes('/api/'))).toEqual([]);
+  expect(w.errors).toEqual([]);
+});
+
 test('fits a phone screen', async ({ page }) => {
   const w = watch(page);
   await page.setViewportSize({ width: 390, height: 844 });

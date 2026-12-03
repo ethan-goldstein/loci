@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Drawn } from './picture.ts';
 
 /**
  * Floating names for regions of the field.
@@ -95,6 +96,23 @@ export class Labels {
       const d = Math.hypot(positions[i * 4]! - e.centre.x, positions[i * 4 + 1]! - e.centre.y, positions[i * 4 + 2]! - e.centre.z);
       if (d > e.radius) e.radius = d;
     }
+  }
+
+  /**
+   * The names as they stand on screen, for a picture of the view. Every one is a region's words,
+   * which come from what was said, so a picture without names leaves them all out.
+   */
+  drawn(): Drawn[] {
+    if (!this.on) return [];
+    const origin = this.root.getBoundingClientRect();
+    const out: Drawn[] = [];
+    for (const e of this.entries) {
+      const opacity = Number(e.el.style.opacity);
+      if (!(opacity > 0)) continue;
+      const box = e.el.getBoundingClientRect();
+      out.push({ kind: 'region', text: e.el.textContent ?? '', x: box.left - origin.left, y: box.top - origin.top, w: box.width, h: box.height, opacity });
+    }
+    return out;
   }
 
   /** Places the labels for this frame. Cheap: a few dozen projections and style writes. */

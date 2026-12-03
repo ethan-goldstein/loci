@@ -172,6 +172,13 @@
         <input id="scrub" type="range" min="0" max="1000" value="1000" step="1" />
         <output id="scrub-date" for="scrub" class="muted"></output>
         <div class="timeline-actions">
+          <div id="picture" class="picture">
+            <button id="save-picture" type="button" class="ghost" aria-haspopup="true" aria-expanded="false" aria-controls="picture-menu" title="Save this view as a picture. It is made in this page and nothing is sent anywhere.">save picture</button>
+            <div id="picture-menu" class="picture-menu" role="group" aria-label="Save a picture of this view" hidden>
+              <button type="button" class="ghost" data-names="1" title="Project names and the map's words are written on the picture, as they are on screen">with names</button>
+              <button type="button" class="ghost" data-names="0" title="Leaves out project names and the map's words. Dates, counts and row numbers stay.">without names</button>
+            </div>
+          </div>
           <button id="copy-link" type="button" class="ghost" title="Copy a link that opens this view: the arrangement, colours, project, date and selected point">copy link</button>
         </div>
       </div>

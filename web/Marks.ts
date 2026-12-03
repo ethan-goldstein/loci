@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { claimOrder } from './arrange.ts';
 import type { Mark } from './arrange.ts';
+import type { Drawn } from './picture.ts';
 
 /**
  * The words, numbers and hairlines that belong to an arrangement: lane names and dates on the
@@ -199,6 +200,36 @@ export class Marks {
       const shift = e.mark.anchor === 'start' ? '0' : e.mark.anchor === 'end' ? '-100%' : '-50%';
       e.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(${shift}, -50%)`;
     }
+  }
+
+  /**
+   * The marks as they stand on screen, for a picture of the view: what each says and the box it is
+   * in, measured from the corner of the canvas. A mark is a name only when it is a project's own:
+   * the group that belongs to none, and a lane shared by several, are not.
+   */
+  drawn(): Drawn[] {
+    const origin = this.root.getBoundingClientRect();
+    const out: Drawn[] = [];
+    for (const e of this.entries) {
+      if (!e.shown) continue;
+      const box = e.el.getBoundingClientRect();
+      const { mark } = e;
+      const own = mark.kind === 'name' && mark.project !== null && mark.project !== undefined && !mark.leftover;
+      out.push({
+        kind: own ? 'name' : 'other',
+        text: mark.text,
+        ...(mark.note ? { note: mark.note } : {}),
+        x: box.left - origin.left,
+        y: box.top - origin.top,
+        w: box.width,
+        h: box.height,
+        opacity: Number(getComputedStyle(e.el).opacity),
+        ...(mark.kind === 'tick' ? { quiet: true } : {}),
+        ...(mark.leftover ? { muted: true } : {}),
+        ...(e.el.getAttribute('aria-pressed') === 'true' ? { marked: true } : {}),
+      });
+    }
+    return out;
   }
 
   dispose(): void {
