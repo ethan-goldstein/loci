@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { CARDS, FIGURES, RESULTS_URL, parseHash } from '../../web/tour-logic.ts';
-import type { TourFacts } from '../../web/tour-logic.ts';
+import { ARRANGE } from '../../web/arrange.ts';
+import { COLOR_MODES } from '../../web/palette.ts';
+import { CARDS, FIGURES, NO_REQUEST, RESULTS_URL, fitRequest, formatHash, parseHash } from '../../web/tour-logic.ts';
+import type { TourFacts, ViewState } from '../../web/tour-logic.ts';
 
 describe('what the address bar can ask for', () => {
   it('opens the tour, optionally at a step', () => {
-    expect(parseHash('#tour', 8)).toEqual({ tour: 0, query: null, view: null });
-    expect(parseHash('#tour=3', 8)).toEqual({ tour: 3, query: null, view: null });
+    expect(parseHash('#tour', 8)).toEqual({ ...NO_REQUEST, tour: 0 });
+    expect(parseHash('#tour=3', 8)).toEqual({ ...NO_REQUEST, tour: 3 });
     expect(parseHash('tour=3', 8).tour).toBe(3);
     // Out of range or not a number: clamp or start at the beginning, never throw.
     expect(parseHash('#tour=99', 8).tour).toBe(7);
@@ -15,7 +17,7 @@ describe('what the address bar can ask for', () => {
   });
 
   it('runs a search, decoded and bounded', () => {
-    expect(parseHash('#q=satellite%20orbit', 8)).toEqual({ tour: null, query: 'satellite orbit', view: null });
+    expect(parseHash('#q=satellite%20orbit', 8)).toEqual({ ...NO_REQUEST, query: 'satellite orbit' });
     expect(parseHash('#q=satellite+orbit', 8).query).toBe('satellite orbit');
     expect(parseHash(`#q=${'a'.repeat(900)}`, 8).query).toHaveLength(512);
     expect(parseHash('#q=', 8).query).toBeNull();
@@ -23,22 +25,101 @@ describe('what the address bar can ask for', () => {
   });
 
   it('ignores anything else', () => {
-    expect(parseHash('', 8)).toEqual({ tour: null, query: null, view: null });
-    expect(parseHash('#', 8)).toEqual({ tour: null, query: null, view: null });
-    expect(parseHash('#section-2', 8)).toEqual({ tour: null, query: null, view: null });
-    expect(parseHash('#x=1&tour=2&q=hello', 8)).toEqual({ tour: 2, query: 'hello', view: null });
+    expect(NO_REQUEST).toEqual({ tour: null, query: null, view: null, color: null, project: null, reveal: null, particle: null, chunks: null });
+    expect(parseHash('', 8)).toEqual(NO_REQUEST);
+    expect(parseHash('#', 8)).toEqual(NO_REQUEST);
+    expect(parseHash('#section-2', 8)).toEqual(NO_REQUEST);
+    expect(parseHash('#x=1&tour=2&q=hello', 8)).toEqual({ ...NO_REQUEST, tour: 2, query: 'hello' });
   });
 
   it('opens in an arrangement, but only one from the fixed list', () => {
-    expect(parseHash('#view=timeline', 8)).toEqual({ tour: null, query: null, view: 'timeline' });
+    expect(parseHash('#view=timeline', 8)).toEqual({ ...NO_REQUEST, view: 'timeline' });
     expect(parseHash('#view=map', 8).view).toBe('map');
-    expect(parseHash('#view=timeline&q=orbit', 8)).toEqual({ tour: null, query: 'orbit', view: 'timeline' });
+    expect(parseHash('#view=timeline&q=orbit', 8)).toEqual({ ...NO_REQUEST, query: 'orbit', view: 'timeline' });
+    for (const name of ARRANGE) expect(parseHash(`#view=${name}`, 8).view).toBe(name);
     // Not a name the viewer knows, wrong case, or something that is not a name at all.
     expect(parseHash('#view=galaxy', 8).view).toBeNull();
     expect(parseHash('#view=Timeline', 8).view).toBeNull();
     expect(parseHash('#view=', 8).view).toBeNull();
     expect(parseHash('#view=__proto__', 8).view).toBeNull();
     expect(parseHash('#view=%3Cscript%3E', 8).view).toBeNull();
+  });
+
+  it('reads the parts of a link to a view: names from fixed lists, and numbers', () => {
+    expect(parseHash('#view=clock&color=time&project=2&t=640&p=1234&n=6000', 8)).toEqual({ ...NO_REQUEST, view: 'clock', color: 'time', project: 2, reveal: 0.64, particle: 1234, chunks: 6000 });
+    for (const mode of COLOR_MODES) expect(parseHash(`#color=${mode}`, 8).color).toBe(mode);
+    expect(parseHash('#t=0', 8).reveal).toBe(0);
+    expect(parseHash('#t=1000', 8).reveal).toBe(1);
+    expect(parseHash('#t=99999', 8).reveal).toBe(1); // past the end is the end
+    // Anything that is not a plain whole number is not a number: no signs, fractions, exponents, hex or spaces.
+    for (const bad of ['-1', '1.5', '1e3', '0x10', '', ' 7', '7 ', 'NaN', 'Infinity', '12345678901', '%31', '__proto__']) {
+      expect(parseHash(`#project=${bad}`, 8).project).toBeNull();
+      expect(parseHash(`#p=${bad}`, 8).particle).toBeNull();
+      expect(parseHash(`#n=${bad}`, 8).chunks).toBeNull();
+      expect(parseHash(`#t=${bad}`, 8).reveal).toBeNull();
+    }
+    for (const bad of ['Time', 'rainbow', '', 'constructor', '%3Cb%3E']) expect(parseHash(`#color=${bad}`, 8).color).toBeNull();
+  });
+});
+
+describe('a link to a view', () => {
+  const state: ViewState = { view: 'timeline', color: 'time', project: 2, reveal: 0.64, particle: 1234, chunks: 6000 };
+
+  it('reads back as what was written', () => {
+    const states: ViewState[] = [
+      state,
+      { view: 'map', color: 'project', project: null, reveal: 1, particle: null, chunks: 6000 },
+      { view: 'around', color: 'speaker', project: null, reveal: 0, particle: 0, chunks: 1 },
+      { view: 'echoes', color: 'project', project: 0, reveal: 0.001, particle: null, chunks: 7692 },
+    ];
+    for (const s of states) {
+      const back = parseHash(formatHash(s), 8);
+      expect(back.view).toBe(s.view);
+      expect(back.color).toBe(s.color);
+      expect(back.project).toBe(s.project);
+      expect(back.particle).toBe(s.particle);
+      expect(back.reveal ?? 1).toBeCloseTo(s.reveal, 3);
+      expect(back.tour).toBeNull();
+      expect(back.query).toBeNull();
+    }
+    for (const name of ARRANGE) for (const mode of COLOR_MODES) expect(parseHash(formatHash({ ...state, view: name, color: mode }), 8)).toMatchObject({ view: name, color: mode });
+  });
+
+  it('always says the view and the colours, and the rest only where it is not the usual', () => {
+    expect(formatHash({ view: 'map', color: 'project', project: null, reveal: 1, particle: null, chunks: 6000 })).toBe('#view=map&color=project');
+    expect(formatHash(state)).toBe('#view=timeline&color=time&project=2&t=640&p=1234&n=6000');
+    // The count of chunks is there to check a project or a chunk against, so it goes with them only.
+    expect(formatHash({ ...state, project: null, particle: null })).toBe('#view=timeline&color=time&t=640');
+    expect(formatHash({ ...state, particle: null, reveal: 1 })).toBe('#view=timeline&color=time&project=2&n=6000');
+    // A slider position off its ends is an end.
+    expect(formatHash({ ...state, project: null, particle: null, reveal: -3 })).toBe('#view=timeline&color=time&t=0');
+    expect(formatHash({ ...state, project: null, particle: null, reveal: 7 })).toBe('#view=timeline&color=time');
+  });
+
+  it('is made of fixed names and digits and nothing else', () => {
+    for (const name of ARRANGE) for (const mode of COLOR_MODES) expect(formatHash({ ...state, view: name, color: mode })).toMatch(/^#[a-z]+=[a-z]+(&[a-z]+=[a-z0-9]+)*$/);
+  });
+
+  it('keeps a project and a chunk only for the history they were counted in', () => {
+    const asked = parseHash(formatHash(state), 8);
+    // The same history: everything stands.
+    expect(fitRequest(asked, 6000, 6)).toEqual(asked);
+    // Another history, or this one after it grew: the view, colours and time stand, the numbers go.
+    expect(fitRequest(asked, 6001, 6)).toEqual({ ...asked, project: null, particle: null });
+    // The same count but fewer projects than the link's, or a chunk past the end: that one goes.
+    expect(fitRequest(asked, 6000, 2)).toEqual({ ...asked, project: null });
+    expect(fitRequest({ ...asked, chunks: null }, 1000, 6)).toEqual({ ...asked, chunks: null, particle: null });
+    // Typed by hand without a count: taken at its word where it is in range.
+    expect(fitRequest(parseHash('#project=1&p=5', 8), 10, 3)).toMatchObject({ project: 1, particle: 5 });
+  });
+
+  it('opens "around" only when it still has a chunk to be around', () => {
+    const around = parseHash(formatHash({ ...state, view: 'around', project: null }), 8);
+    expect(fitRequest(around, 6000, 6).view).toBe('around');
+    expect(fitRequest(around, 5999, 6)).toMatchObject({ view: 'map', particle: null });
+    expect(fitRequest(parseHash('#view=around', 8), 6000, 6).view).toBe('map');
+    // Every other view needs nothing.
+    expect(fitRequest(parseHash('#view=strata', 8), 5999, 6).view).toBe('strata');
   });
 });
 

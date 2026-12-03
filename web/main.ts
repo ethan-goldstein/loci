@@ -18,7 +18,8 @@ import { Labels } from './Labels.ts';
 import { Marks } from './Marks.ts';
 import { OrbitRig } from './OrbitRig.ts';
 import { setupTour } from './tour.ts';
-import { CARDS, parseHash } from './tour-logic.ts';
+import { CARDS, fitRequest, formatHash, parseHash } from './tour-logic.ts';
+import type { HashRequest, ViewState } from './tour-logic.ts';
 import type { TourFacts } from './tour-logic.ts';
 import { Trace } from './Trace.ts';
 
@@ -210,11 +211,16 @@ async function start(): Promise<void> {
     }
   };
 
-  const select = async (particle: number) => {
+  /**
+   * Selects a point and opens what was said there. A click also moves the camera to the point.
+   * A link does not (`move` false): it shows the point where it stands in the whole picture.
+   */
+  const select = async (particle: number, move = true) => {
     cloud.selected = particle;
+    syncAddress();
     // Around is always around the selected point: choosing another one re-centres on it.
     if (arrange === 'around') void openAround(particle);
-    else rig.focus(where(particle), Math.min(rig.distance, 1.4));
+    else if (move) rig.focus(where(particle), Math.min(rig.distance, 1.4));
     chunkAbort?.abort();
     chunkAbort = new AbortController();
     // A path stays while the selection moves along it, and goes when the selection leaves it.
@@ -226,6 +232,15 @@ async function start(): Promise<void> {
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) hud.hideDetail();
     }
+  };
+
+  /** Lets go of the selected point and closes what was said there. */
+  const deselect = () => {
+    chunkAbort?.abort();
+    hideThread();
+    cloud.selected = -1;
+    hud.hideDetail();
+    syncAddress();
   };
 
   const clearSearch = () => {
@@ -316,6 +331,7 @@ async function start(): Promise<void> {
       cloud.focus = index ?? -1;
       marks.setFocus(index);
       labelsStale = true;
+      syncAddress();
     },
     onReveal: (fraction) => {
       playing = false;
@@ -328,11 +344,7 @@ async function start(): Promise<void> {
       hud.setScrub(reveal, dateAt(reveal), playing);
     },
     onSelect: (particle) => void select(particle),
-    onCloseDetail: () => {
-      hideThread();
-      cloud.selected = -1;
-      hud.hideDetail();
-    },
+    onCloseDetail: deselect,
     onThread: () => {
       if (thread >= 0) hideThread();
       else if (cloud.selected >= 0) showThread(cloud.selected);
@@ -401,9 +413,21 @@ async function start(): Promise<void> {
       cloud.setColorMode(mode);
       activity?.setMode(mode);
       canvas.dataset.color = mode;
+      syncAddress();
     },
     onToggle: applyToggle,
     onArrange: (name) => requestArrange(name),
+    onCopyLink: () => {
+      const link = formatHash(viewState());
+      // The address bar says the same thing, so it can be copied from there where the clipboard is closed to the page.
+      writeAddress(link);
+      const url = location.origin + location.pathname + location.search + link;
+      canvas.dataset.link = url;
+      const copied = () => hud.notify(hud.query ? 'link copied. It opens this view, without the words you searched for.' : 'link copied. It opens this view as it is now.');
+      const byHand = () => hud.notify('the link to this view is in the address bar. Copy it from there.');
+      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(url).then(copied, byHand);
+      else byHand();
+    },
   });
 
   const labels = new Labels(document.getElementById('labels') as HTMLElement, manifest.clusters, corpus.cluster, (centre, radius) => {
@@ -442,9 +466,9 @@ async function start(): Promise<void> {
   );
 
   // Apply the saved view settings.
-  cloud.setColorMode(hud.view.color);
-  activity.setMode(hud.view.color);
-  canvas.dataset.color = hud.view.color;
+  cloud.setColorMode(hud.colorMode);
+  activity.setMode(hud.colorMode);
+  canvas.dataset.color = hud.colorMode;
   for (const name of ['labels', 'dust', 'glow', 'depth'] as const) applyToggle(name, hud.view.toggles[name]);
   setReveal(1);
 
@@ -515,8 +539,7 @@ async function start(): Promise<void> {
       hud.clearQuery();
       hud.hideRepeats();
       hud.hideProfile();
-      cloud.selected = -1;
-      hud.hideDetail();
+      deselect();
       (document.activeElement as HTMLElement | null)?.blur();
     }
   });
@@ -801,6 +824,7 @@ async function start(): Promise<void> {
     canvas.dataset.settled = '0';
     canvas.dataset.extent = next ? [next.box.halfW, next.box.halfH, ...(next.box.halfD ? [next.box.halfD] : [])].map((v) => v.toFixed(3)).join(',') : '';
     canvas.dataset.around = name === 'around' && around ? String(around.focus) : '-1';
+    syncAddress();
   };
 
   /** Asks how alike `particle` is to everything, then arranges everything around it. */
@@ -883,6 +907,119 @@ async function start(): Promise<void> {
     if (arrange === 'around' && around?.focus === cloud.selected) return rig.home();
     void openAround(cloud.selected);
   };
+  // --- a link to the view -----------------------------------------------------------------------
+  /** Everything a link to this view carries: names from fixed lists and numbers, never text. */
+  const viewState = (): ViewState => ({
+    view: arrange,
+    color: hud.colorMode,
+    project: hud.focusedProject,
+    reveal,
+    particle: cloud.selected >= 0 ? cloud.selected : arrange === 'around' && around ? around.focus : null,
+    chunks: manifest.n,
+  });
+  /** The link the address bar has, as far as this page knows. */
+  let linkWritten = '';
+  /** Puts a link in the address bar without adding a step to the browser's history. */
+  const writeAddress = (link: string) => {
+    try {
+      history.replaceState(null, '', link);
+      linkWritten = link;
+    } catch {
+      // Some browsers refuse when asked too often. The frame loop asks again once things are quiet.
+    }
+  };
+  /**
+   * Whether the address follows the view yet. It does once the page has opened: what the page
+   * opened with (nothing, a search, a tour) stays as it was typed until something changes.
+   */
+  let addressLive = false;
+  /**
+   * How many things asked for by an address are still on their way: the request being applied
+   * part by part, and an arrangement that has to fetch what it shows (around, echoes). Until
+   * they have all arrived the address goes on saying what was asked for, not a half-way view.
+   */
+  let arriving = 0;
+  /**
+   * Makes the address bar say what is on screen, so that reloading the page or copying its
+   * address gives this view back. Called after every step (another arrangement, colour, project
+   * or point), so even a reload straight after the step keeps it. Nothing is written during a
+   * tour, which borrows the view and gives it back.
+   */
+  const syncAddress = () => {
+    if (!addressLive || arriving > 0 || tour.active) return;
+    const link = formatHash(viewState());
+    if (link !== linkWritten) writeAddress(link);
+  };
+  /** Where the slider stood on the last frame, and when it last moved. */
+  let revealSeen = 1;
+  let slidAt = -Infinity;
+  /** How long the slider has to hold still before its place is written, in milliseconds. */
+  const LINK_REST = 400;
+  /**
+   * The slider being dragged or played moves on every frame, and browsers limit how often an
+   * address may be rewritten, so its place is written once it has come to rest. Run every frame,
+   * which also picks up anything a step did not report.
+   */
+  const followAddress = (now: number) => {
+    if (reveal !== revealSeen) {
+      revealSeen = reveal;
+      slidAt = now;
+    } else if (now - slidAt >= LINK_REST) syncAddress();
+  };
+
+  /**
+   * Opens in an arrangement without making it the remembered one. Echoes has to ask what is
+   * repeated first and around how alike everything is, so both arrive a moment later, and only if
+   * nothing else was chosen meanwhile.
+   */
+  const openView = (name: ArrangeName, particle: number | null) => {
+    const from = arrange;
+    const arrived = () => {
+      arriving--;
+      syncAddress();
+    };
+    if (name === 'echoes') {
+      arriving++;
+      void readEchoes()
+        .then((reason) => {
+          if (reason === null && arrange === from && arrange !== 'echoes' && !tour.active) setArrange('echoes', { remember: false });
+        })
+        .finally(arrived);
+    } else if (name === 'around') {
+      // Already around something: selecting the point re-centres it.
+      if (particle !== null && arrange !== 'around') {
+        arriving++;
+        void openAround(particle).finally(arrived);
+      }
+    } else if (name !== arrange) setArrange(name, { remember: false });
+  };
+
+  /**
+   * Shows what an address asks for. One that names a view is a link to a whole view: what it
+   * leaves out is as a page that has just opened has it, which is every project, the whole
+   * history and nothing selected. One that names no view changes only what it names. `first` is
+   * the page opening, which falls back to the arrangement it was left in.
+   */
+  const applyRequest = (raw: HashRequest, first: boolean) => {
+    // A tour takes the selection for its own use, so an address that asks for both gets the tour.
+    const asked = fitRequest(raw.tour === null ? raw : { ...raw, particle: null }, manifest.n, manifest.projects.length);
+    const whole = asked.view !== null;
+    arriving++;
+    if (asked.color !== null && asked.color !== hud.colorMode) hud.setColorMode(asked.color, false);
+    if (whole || asked.project !== null) hud.setProject(asked.project);
+    if (asked.reveal !== null || (whole && reveal < 1)) {
+      playing = false;
+      setReveal(asked.reveal ?? 1);
+    }
+    const view = asked.view ?? (first ? hud.view.arrange : null);
+    if (view !== null) openView(view, asked.particle);
+    if (asked.particle !== null) {
+      if (asked.particle !== cloud.selected) void select(asked.particle, false);
+    } else if (whole && cloud.selected >= 0) deselect();
+    arriving--;
+    syncAddress();
+  };
+
   hud.setArrangeNote(arrangeNote('map', arrangeInput));
   canvas.dataset.arrange = 'map';
   canvas.dataset.thread = '0';
@@ -951,6 +1088,7 @@ async function start(): Promise<void> {
 
     if (composer) composer.render(dt);
     else renderer.render(scene, camera);
+    followAddress(now);
 
     // Hooks for the end-to-end test: counts and a few live positions, nothing private.
     if (cloud.frame % 20 === 0) {
@@ -1095,16 +1233,11 @@ async function start(): Promise<void> {
   );
   document.getElementById('tour-open')?.addEventListener('click', () => tour.open());
 
-  // The address can ask for the tour (#tour, #tour=3), for a search (#q=some+words) or for an
-  // arrangement (#view=timeline). Without one, the page opens in the arrangement it was left in.
+  // The address can ask for the tour (#tour, #tour=3), for a search (#q=some+words) or for a view:
+  // an arrangement (#view=timeline) and with it the colours, one project, a date and a selected
+  // point. Without a view, the page opens in the arrangement it was left in.
   const asked = parseHash(location.hash, CARDS.length);
-  const opening = asked.view ?? hud.view.arrange;
-  // Echoes has to ask what is repeated first. If there turns out to be nothing, the page stays in the map.
-  if (opening === 'echoes') {
-    void readEchoes().then((reason) => {
-      if (reason === null && arrange === 'map' && !tour.active) setArrange('echoes', { remember: false });
-    });
-  } else if (opening !== 'map') setArrange(opening, { remember: false });
+  applyRequest(asked, true);
   if (STATIC) {
     // The welcome panel's "try" buttons press the real controls, so they show what a visitor would do.
     setupIntro(
@@ -1114,25 +1247,43 @@ async function start(): Promise<void> {
         play: () => document.getElementById('play')?.click(),
         tour: () => tour.open(),
       },
-      asked.tour !== null || asked.query !== null,
+      // Someone who followed a link came for what it points at, not for the welcome.
+      asked.tour !== null || asked.query !== null || asked.view !== null,
     );
   }
   if (asked.tour !== null) tour.open(asked.tour);
   else if (asked.query !== null) hud.search(asked.query);
+  // From here the address follows the view.
+  linkWritten = formatHash(viewState());
+  addressLive = true;
+  // The address changing under an open page (a link pasted in, or edited by hand) is the same request.
+  window.addEventListener('hashchange', () => {
+    if (tour.active) return;
+    const next = parseHash(location.hash, CARDS.length);
+    if (next.tour !== null) {
+      tour.open(next.tour);
+      return;
+    }
+    applyRequest(next, false);
+    if (next.query !== null) hud.search(next.query);
+  });
   // The echoes tile is greyed until there is something for it to show.
   void readEchoes();
   canvas.dataset.ready = '1';
   raf = requestAnimationFrame(frame);
 
   // The server loads the store again when a command changes it. This page's particles then belong
-  // to the old copy, so the page loads again too, carrying the current search in the address.
+  // to the old copy, so the page loads again too, carrying the view and the current search in the
+  // address. The link says how many chunks it was written for, so a project or a point whose
+  // number means something else in the new copy is let go of.
   onStoreChanged(() => {
     if (!mayReloadNow()) {
       hud.setError('Your history was updated. Reload the page to see it.');
       return;
     }
     const query = hud.query;
-    if (query) history.replaceState(null, '', `#q=${encodeURIComponent(query)}`);
+    if (!tour.active) writeAddress(formatHash(viewState()) + (query ? `&q=${encodeURIComponent(query)}` : ''));
+    addressLive = false; // nothing may write over that before the page goes
     location.reload();
   });
 

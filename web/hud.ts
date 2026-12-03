@@ -2,7 +2,7 @@ import type { ChunkResponse, Manifest, Mode, ProfileView, RepeatItem, RepeatsVie
 import { isArrange, isSavedArrange } from './arrange.ts';
 import type { ArrangeName, SavedArrange } from './arrange.ts';
 import { renderProfile } from './Profile.ts';
-import { SLOTS, SPEAKER, TIME_GRADIENT, projectColor } from './palette.ts';
+import { SLOTS, SPEAKER, TIME_GRADIENT, isColorMode, projectColor } from './palette.ts';
 import type { ColorMode } from './palette.ts';
 
 /**
@@ -30,11 +30,12 @@ export interface HudHandlers {
   onProfile: (open: boolean) => void;
   /** One of the "arrange by" tabs was chosen. */
   onArrange: (name: ArrangeName) => void;
+  /** The button that copies a link to the view as it is now. */
+  onCopyLink: () => void;
 }
 
 export type ToggleName = 'labels' | 'dust' | 'glow' | 'depth';
 const TOGGLES: ToggleName[] = ['labels', 'dust', 'glow', 'depth'];
-const COLOR_MODES: ColorMode[] = ['project', 'time', 'speaker'];
 const PREFS_KEY = 'loci.view';
 
 interface Prefs {
@@ -49,7 +50,7 @@ function loadPrefs(): Prefs {
   const prefs: Prefs = { color: 'project', toggles: { labels: true, dust: true, glow: true, depth: true }, arrange: 'map' };
   try {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as Partial<Prefs> | null;
-    if (raw && COLOR_MODES.includes(raw.color as ColorMode)) prefs.color = raw.color as ColorMode;
+    if (raw && isColorMode(raw.color)) prefs.color = raw.color;
     if (isSavedArrange(raw?.arrange)) prefs.arrange = raw.arrange;
     for (const t of TOGGLES) if (typeof raw?.toggles?.[t] === 'boolean') prefs.toggles[t] = raw.toggles[t];
   } catch {
@@ -100,6 +101,8 @@ export class Hud {
   private readonly projectIndex = new Map<string, number>();
   private focused: number | null = null;
   private readonly prefs: Prefs = loadPrefs();
+  /** How the points are coloured now. It is the remembered way unless a link asked for another. */
+  private color: ColorMode = this.prefs.color;
   private readonly arrangeButtons = [...document.querySelectorAll<HTMLButtonElement>('#arrange-modes button')];
 
   constructor(manifest: Manifest, handlers: HudHandlers) {
@@ -126,12 +129,8 @@ export class Hud {
     const colorModes = [...document.querySelectorAll<HTMLButtonElement>('#color-modes button')];
     for (const b of colorModes) {
       b.addEventListener('click', () => {
-        const mode = b.dataset.color as ColorMode;
-        if (!COLOR_MODES.includes(mode)) return;
-        this.prefs.color = mode;
-        savePrefs(this.prefs);
-        this.applyColorMode();
-        handlers.onColorMode(mode);
+        const mode = b.dataset.color;
+        if (isColorMode(mode)) this.setColorMode(mode);
       });
     }
     for (const b of this.arrangeButtons) {
@@ -161,6 +160,7 @@ export class Hud {
     el('repeats-close').addEventListener('click', () => handlers.onRepeats(false));
     el('open-profile').addEventListener('click', () => handlers.onProfile(el('profile').hidden));
     el('profile-close').addEventListener('click', () => handlers.onProfile(false));
+    el('copy-link').addEventListener('click', () => handlers.onCopyLink());
     this.scrub.addEventListener('input', () => handlers.onReveal(Number(this.scrub.value) / 1000));
     this.playButton.addEventListener('click', () => handlers.onPlay());
     this.buildLegend();
@@ -224,9 +224,28 @@ export class Hud {
     el('arrange-note').textContent = text;
   }
 
+  /** How the points are coloured now. */
+  get colorMode(): ColorMode {
+    return this.color;
+  }
+
+  /**
+   * Colours the points another way. It is remembered for next time unless `remember` is false:
+   * following a link shows what the link's writer saw without changing what this viewer prefers.
+   */
+  setColorMode(mode: ColorMode, remember = true): void {
+    this.color = mode;
+    if (remember && this.prefs.color !== mode) {
+      this.prefs.color = mode;
+      savePrefs(this.prefs);
+    }
+    this.applyColorMode();
+    this.handlers.onColorMode(mode);
+  }
+
   /** Updates the legend swatches and the small key under the colour switch. */
   private applyColorMode(): void {
-    const mode = this.prefs.color;
+    const mode = this.color;
     for (const b of document.querySelectorAll<HTMLButtonElement>('#color-modes button')) b.setAttribute('aria-checked', String(b.dataset.color === mode));
     // Project swatches only mean something while colour encodes the project.
     [...this.legend.querySelectorAll<HTMLElement>('.dot')].forEach((dot, i) => {
@@ -287,7 +306,14 @@ export class Hud {
 
   /** Shows only this project, or everything again if it was already the one shown. */
   toggleProject(index: number): void {
-    this.focused = this.focused === index ? null : index;
+    this.setProject(this.focused === index ? null : index);
+  }
+
+  /** Shows only this project, or with null every project. */
+  setProject(index: number | null): void {
+    if (index !== null && !this.manifest.projects.some((p) => p.index === index)) return;
+    if (this.focused === index) return;
+    this.focused = index;
     for (const [i, child] of [...this.legend.children].entries()) child.setAttribute('aria-pressed', String(this.focused === this.manifest.projects[i]!.index));
     this.handlers.onProject(this.focused);
   }

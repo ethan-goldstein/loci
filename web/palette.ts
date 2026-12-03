@@ -25,7 +25,13 @@ const TIME_RAMP = ['#184f95', '#256abf', '#3987e5', '#6da7ec', '#b7d3f6'] as con
 
 export const SPEAKER = { human: SERIES[1], assistant: SERIES[0] } as const;
 
-export type ColorMode = 'project' | 'time' | 'speaker';
+/** Every way the points can be coloured, in the order of the buttons. */
+export const COLOR_MODES = ['project', 'time', 'speaker'] as const;
+export type ColorMode = (typeof COLOR_MODES)[number];
+
+export function isColorMode(value: unknown): value is ColorMode {
+  return (COLOR_MODES as readonly unknown[]).includes(value);
+}
 export type Rgb = [number, number, number];
 
 export function hexRgb(hex: string): Rgb {

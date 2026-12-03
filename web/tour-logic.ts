@@ -3,8 +3,10 @@
  * each card. Kept apart from tour.ts so they can be tested without a browser.
  */
 
-import { isSavedArrange } from './arrange.ts';
-import type { SavedArrange } from './arrange.ts';
+import { isArrange } from './arrange.ts';
+import type { ArrangeName } from './arrange.ts';
+import { isColorMode } from './palette.ts';
+import type { ColorMode } from './palette.ts';
 
 export const RESULTS_URL = 'https://github.com/ethan-goldstein/loci/blob/main/RESULTS.md';
 
@@ -30,13 +32,37 @@ export interface HashRequest {
   tour: number | null;
   /** Run this search on load. Null when the address does not ask for one. */
   query: string | null;
-  /** Open in this arrangement. Null when the address does not name one that can be opened cold. */
-  view: SavedArrange | null;
+  /** Open in this arrangement. Null when the address does not name one. */
+  view: ArrangeName | null;
+  /** Colour the points this way. */
+  color: ColorMode | null;
+  /** Show only this project, by its number. */
+  project: number | null;
+  /** Where the time slider stands, from 0 (the first chunk only) to 1 (all of them). */
+  reveal: number | null;
+  /** The selected chunk, by its number. */
+  particle: number | null;
+  /**
+   * How many chunks the history had when the address was written. A project's and a chunk's
+   * number only mean something in the history they were counted in, so they are kept only if
+   * this still matches: see `fitRequest`.
+   */
+  chunks: number | null;
 }
 
-/** Reads `#tour`, `#tour=3`, `#q=some+words` and `#view=timeline` from a location hash. Anything else is ignored. */
+/** An address that asks for nothing. */
+export const NO_REQUEST: Readonly<HashRequest> = { tour: null, query: null, view: null, color: null, project: null, reveal: null, particle: null, chunks: null };
+
+/** A whole number written in digits and nothing else, or null. Short enough that it is exact. */
+const whole = (raw: string): number | null => (/^\d{1,9}$/.test(raw) ? Number(raw) : null);
+
+/**
+ * Reads what a location hash asks for: `#tour`, `#tour=3`, `#q=some+words`, and the parts of a
+ * link to a view (`view`, `color`, `project`, `t`, `p`, `n`). Anything else is ignored, and every
+ * value is either a name from a fixed list or a number: the address never chooses anything else.
+ */
 export function parseHash(hash: string, steps: number): HashRequest {
-  const out: HashRequest = { tour: null, query: null, view: null };
+  const out: HashRequest = { ...NO_REQUEST };
   const body = hash.startsWith('#') ? hash.slice(1) : hash;
   if (!body) return out;
   for (const part of body.split('&')) {
@@ -56,11 +82,63 @@ export function parseHash(hash: string, steps: number): HashRequest {
       text = text.trim().slice(0, 512);
       if (text) out.query = text;
     } else if (key === 'view') {
-      // Only a name from the fixed list: the address never chooses anything else.
-      if (isSavedArrange(raw)) out.view = raw;
+      if (isArrange(raw)) out.view = raw;
+    } else if (key === 'color') {
+      if (isColorMode(raw)) out.color = raw;
+    } else if (key === 'project') out.project = whole(raw);
+    else if (key === 'p') out.particle = whole(raw);
+    else if (key === 'n') out.chunks = whole(raw);
+    else if (key === 't') {
+      const t = whole(raw);
+      if (t !== null) out.reveal = Math.min(1000, t) / 1000;
     }
   }
   return out;
+}
+
+/**
+ * What of a request still makes sense for the history on screen, which has `chunks` chunks in
+ * `projects` projects. A link written against another history (an older copy of this one, or
+ * someone else's) keeps its view, its colours and its place in time, and loses the project and
+ * the chunk it pointed at, because those numbers now mean something else. "around" is around a
+ * chunk, so without one it falls back to the map.
+ */
+export function fitRequest(asked: HashRequest, chunks: number, projects: number): HashRequest {
+  const same = asked.chunks === null || asked.chunks === chunks;
+  const project = same && asked.project !== null && asked.project < projects ? asked.project : null;
+  const particle = same && asked.particle !== null && asked.particle < chunks ? asked.particle : null;
+  const view = asked.view === 'around' && particle === null ? 'map' : asked.view;
+  return { ...asked, project, particle, view };
+}
+
+/** Everything a link to a view carries. */
+export interface ViewState {
+  view: ArrangeName;
+  color: ColorMode;
+  /** The one project shown, or null for all of them. */
+  project: number | null;
+  /** Where the time slider stands, 0 to 1. */
+  reveal: number;
+  /** The selected chunk, or null. */
+  particle: number | null;
+  /** How many chunks the history has. */
+  chunks: number;
+}
+
+/**
+ * Writes a view as a location hash that `parseHash` reads back. The view and the colours are
+ * always written, so the link shows the same thing to someone whose own page remembers others.
+ * The rest is written only where it differs from a page that has just opened. Never any text:
+ * a link carries names from fixed lists and numbers, and what was searched for stays on the page.
+ */
+export function formatHash(state: ViewState): string {
+  const parts = [`view=${state.view}`, `color=${state.color}`];
+  if (state.project !== null) parts.push(`project=${state.project}`);
+  const t = Math.round(Math.min(1, Math.max(0, state.reveal)) * 1000);
+  if (t < 1000) parts.push(`t=${t}`);
+  if (state.particle !== null) parts.push(`p=${state.particle}`);
+  if (state.project !== null || state.particle !== null) parts.push(`n=${state.chunks}`);
+  return `#${parts.join('&')}`;
 }
 
 /** What the map knows by the time a card is shown. Every number here is read from the index or a search. */

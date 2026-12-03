@@ -778,6 +778,13 @@ body.touring .notice {
   font-variant-numeric: tabular-nums;
 }
 
+/* What can be taken away from the view: a link to it, a picture of it. */
+.timeline-actions {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
 .chart-tip {
   white-space: normal;
   min-width: 170px;
@@ -1361,14 +1368,14 @@ body.touring .tooltip {
     top: auto;
     left: 16px;
     right: 16px;
-    bottom: 70px;
+    bottom: 98px;
     width: auto;
     max-height: 36vh;
   }
   .detail {
     left: 16px;
     right: 16px;
-    bottom: 70px;
+    bottom: 98px;
     width: auto;
     min-width: 0;
     max-height: 46vh;
@@ -1376,6 +1383,15 @@ body.touring .tooltip {
   }
   .timeline {
     width: calc(100vw - 32px);
+  }
+  /* The slider keeps the whole first row. What can be taken away goes on a row of its own under it. */
+  .timeline-row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .timeline-actions {
+    flex: 1 0 100%;
+    justify-content: flex-end;
   }
 }
 

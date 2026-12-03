@@ -814,10 +814,19 @@ test('arrange by: around the selected point, by how alike everything is', async 
   await expect(canvas).toHaveAttribute('data-selected', (await canvas.getAttribute('data-around'))!);
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
 
-  // It needs a selection, so it is not remembered and the address cannot ask for it.
+  // The address carries the view and its point, so a reload comes back to it.
+  const centred = (await canvas.getAttribute('data-around'))!;
+  expect(await page.evaluate(() => location.hash)).toBe(`#view=around&color=project&p=${centred}&n=6000`);
   await page.reload();
   await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'around', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-around', centred);
+  // It needs a point, so it is not the arrangement remembered for a page opened without a link,
+  // and an address that names it without a point gets the map.
+  await page.goto('/?debug');
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
   await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(canvas).toHaveAttribute('data-selected', '-1');
   await page.goto('/?debug#view=around');
   await page.reload();
   await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
@@ -875,6 +884,129 @@ test('show this conversation: a path through one conversation, in any arrangemen
   await page.locator('#detail-close').click();
   await expect(canvas).toHaveAttribute('data-thread', '0');
   await expect(page.locator('#detail')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('a link to the view: the address follows it, opens it again and can be copied', async ({ page, context }) => {
+  test.slow(); // four page loads on a software renderer
+  const errors: string[] = [];
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('pageerror', (e) => errors.push(e.message));
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await ready(page);
+  const canvas = page.locator(stage);
+  const address = () => page.evaluate(() => location.hash);
+  const pressed = page.locator('#legend button[aria-pressed="true"]');
+  // A page that has just opened leaves its address as it was typed.
+  expect(await address()).toBe('');
+  const steps = await page.evaluate(() => history.length);
+
+  // The address follows the view: the arrangement and colours always, the rest once it is set.
+  await page.keyboard.press('2');
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await expect.poll(address, { timeout: 20_000 }).toBe('#view=timeline&color=project');
+  await page.locator('#color-modes button[data-color="time"]').click();
+  await page.locator('#legend button').nth(2).click();
+  await page.locator('#scrub').fill('600');
+  await expect.poll(address, { timeout: 20_000 }).toBe('#view=timeline&color=time&project=2&t=600&n=6000');
+  // A search selects a point. What was searched for never goes into the address.
+  await page.locator('#q').fill('sourdough starter');
+  await page.locator('#q').press('Enter');
+  await expect(page.locator('#results-list li').first()).toBeVisible();
+  await page.locator('#results-list li button').first().click();
+  await expect(page.locator('#detail')).toBeVisible();
+  // The page writes the selection once per frame, so give it a frame.
+  await expect(canvas).not.toHaveAttribute('data-selected', '-1');
+  const chosen = Number(await canvas.getAttribute('data-selected'));
+  expect(chosen).toBeGreaterThanOrEqual(0);
+  // The answer may be newer than where the slider stood, so the search moved it to the end.
+  const full = `#view=timeline&color=time&project=2&p=${chosen}&n=6000`;
+  await expect.poll(address, { timeout: 20_000 }).toBe(full);
+  // None of that added a step to the browser's history: Back still leaves the page.
+  expect(await page.evaluate(() => history.length)).toBe(steps);
+
+  // The button copies the same link, and says what it leaves out.
+  await page.locator('#copy-link').click();
+  await expect(page.locator('#notice')).toContainText('link copied');
+  await expect(page.locator('#notice')).toContainText('without the words you searched for');
+  const link = (await canvas.getAttribute('data-link'))!;
+  expect(link).toBe(`http://127.0.0.1:4329/?debug${full}`);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+  expect(link).not.toContain('sourdough');
+
+  // The link opens that view on a page that remembers nothing, and leaves nothing to remember.
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(`/?debug${full.replace('p=', 't=600&p=')}`);
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await expect(canvas).toHaveAttribute('data-color', 'time');
+  await expect(page.locator('#color-modes button[data-color="time"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(canvas).toHaveAttribute('data-reveal', '0.600');
+  await expect(pressed).toHaveCount(1);
+  await expect(page.locator('#legend button').nth(2)).toHaveAttribute('aria-pressed', 'true');
+  await expect(canvas).toHaveAttribute('data-selected', String(chosen));
+  await expect(page.locator('#detail')).toBeVisible();
+  await expect(page.locator('#results')).toBeHidden();
+  const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('loci.view') ?? '{}'));
+  expect(kept.arrange).toBeUndefined();
+  expect(kept.color).toBeUndefined();
+
+  // The address changing under an open page is the same request. A link that names a view is the
+  // whole view: what it leaves out goes back to every project, the whole history, nothing selected.
+  await page.evaluate(() => {
+    location.hash = '#view=clock&color=speaker';
+  });
+  await expect(canvas).toHaveAttribute('data-arrange', 'clock');
+  await expect(canvas).toHaveAttribute('data-color', 'speaker');
+  await expect(canvas).toHaveAttribute('data-reveal', '1.000');
+  await expect(canvas).toHaveAttribute('data-selected', '-1');
+  await expect(pressed).toHaveCount(0);
+  await expect(page.locator('#detail')).toBeHidden();
+  // One that names no view changes only what it names.
+  await page.evaluate(() => {
+    location.hash = '#color=project&t=250';
+  });
+  await expect(canvas).toHaveAttribute('data-color', 'project');
+  await expect(canvas).toHaveAttribute('data-reveal', '0.250');
+  await expect(canvas).toHaveAttribute('data-arrange', 'clock');
+
+  // A link written for a history of another size keeps its view and lets go of the project and
+  // the point, whose numbers would mean something else here.
+  await page.evaluate(() => {
+    location.hash = '#view=sessions&color=time&project=1&p=40&n=5999';
+  });
+  await expect(canvas).toHaveAttribute('data-arrange', 'sessions');
+  await expect(canvas).toHaveAttribute('data-color', 'time');
+  await expect(canvas).toHaveAttribute('data-selected', '-1');
+  await expect(pressed).toHaveCount(0);
+  await page.evaluate(() => {
+    location.hash = '#view=sessions&color=time&project=1&p=40&n=6000';
+  });
+  await expect(canvas).toHaveAttribute('data-selected', '40');
+  await expect(page.locator('#legend button').nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#detail')).toBeVisible();
+
+  // Anything that is not a name from the list or a plain number is ignored.
+  await page.evaluate(() => {
+    location.hash = '#view=%3Cscript%3E&color=red&project=abc&p=1e3&t=-5';
+  });
+  await page.evaluate(() => {
+    location.hash = '#color=speaker';
+  });
+  await expect(canvas).toHaveAttribute('data-color', 'speaker');
+  await expect(canvas).toHaveAttribute('data-arrange', 'sessions');
+  await expect(canvas).toHaveAttribute('data-selected', '40');
+  await expect(page.locator('#legend button').nth(1)).toHaveAttribute('aria-pressed', 'true');
+
+  // Around is around a point, so a link to it carries one, and the page asks how alike everything is.
+  await page.goto('/?debug#view=around&p=40&n=6000');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'around', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-around', '40');
+  await expect(canvas).toHaveAttribute('data-selected', '40');
+  await expect(page.locator('#detail')).toBeVisible();
   expect(errors).toEqual([]);
 });
 

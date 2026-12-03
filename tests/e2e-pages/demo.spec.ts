@@ -306,6 +306,31 @@ test('arrange by: every arrangement is laid out in the page, with no server', as
   expect(w.errors).toEqual([]);
 });
 
+test('a link opens the view it was copied from, past the welcome, with no server', async ({ page }) => {
+  const w = watch(page);
+  // A visitor who has never been here follows a link: they get the view, not the welcome panel.
+  await page.goto('./#view=clock&color=time&project=1&t=500&n=6000');
+  const canvas = page.locator(stage);
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(page.locator('#intro')).toBeHidden();
+  await expect(canvas).toHaveAttribute('data-arrange', 'clock');
+  await expect(canvas).toHaveAttribute('data-color', 'time');
+  await expect(canvas).toHaveAttribute('data-reveal', '0.500');
+  await expect(page.locator('#legend button').nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#legend button[aria-pressed="true"]')).toHaveCount(1);
+
+  // The address follows the next change, and the button gives the same link.
+  await page.keyboard.press('7');
+  await expect(canvas).toHaveAttribute('data-arrange', 'strata');
+  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 20_000 }).toBe('#view=strata&color=time&project=1&t=500&n=6000');
+  await page.locator('#copy-link').click();
+  await expect(page.locator('#notice')).toBeVisible();
+  await expect(canvas).toHaveAttribute('data-link', `${ORIGIN}/loci/#view=strata&color=time&project=1&t=500&n=6000`);
+  expect(w.requests.filter((u) => u.includes('/api/'))).toEqual([]);
+  expect(w.requests.filter((u) => !u.startsWith(ORIGIN))).toEqual([]);
+  expect(w.errors).toEqual([]);
+});
+
 test('fits a phone screen', async ({ page }) => {
   const w = watch(page);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -399,6 +424,16 @@ test('fits a phone screen', async ({ page }) => {
   const results = await page.locator('#results').boundingBox();
   expect(results!.x).toBeGreaterThanOrEqual(0);
   expect(results!.x + results!.width).toBeLessThanOrEqual(390);
+  // What can be taken away from the view has a row of its own under the slider, on screen, and
+  // the sheet of results stops above it.
+  const foot = await page.locator('.timeline').boundingBox();
+  const copy = await page.locator('#copy-link').boundingBox();
+  expect(copy!.x).toBeGreaterThanOrEqual(foot!.x);
+  expect(copy!.x + copy!.width).toBeLessThanOrEqual(foot!.x + foot!.width);
+  expect(copy!.y + copy!.height).toBeLessThanOrEqual(foot!.y + foot!.height);
+  expect(foot!.y + foot!.height).toBeLessThanOrEqual(844);
+  expect(results!.y + results!.height).toBeLessThanOrEqual(foot!.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   expect(w.errors).toEqual([]);
 });
 
