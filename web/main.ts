@@ -458,7 +458,7 @@ async function start(): Promise<void> {
     document.getElementById('activity') as HTMLCanvasElement,
     document.getElementById('activity-tip') as HTMLElement,
     document.getElementById('activity-table') as HTMLElement,
-    { ts, project: projectOf, role: roleOf, projectNames: manifest.projects.map((p) => p.name) },
+    { ts, project: projectOf, role: roleOf, projectNames: manifest.projects.map((p) => p.name), placed: corpus.placed },
     (fraction) => {
       playing = false;
       setReveal(fraction);

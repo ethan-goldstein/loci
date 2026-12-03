@@ -112,6 +112,11 @@ describe('viewer data', () => {
     }
     expect(new Set(pkOf.values()).size).toBe(next);
 
+    // A store that was never sorted says so by leaving the counts out, and ships a zero per particle.
+    expect(data.manifest).not.toHaveProperty('placed');
+    expect(data.placed).toHaveLength(n);
+    expect(data.placed.every((code) => code === 0)).toBe(true);
+
     // How alike one chunk is to every chunk: particle order, itself 1, the same numbers as a plain
     // dot product and as the index's own neighbour list.
     const focus = 41;

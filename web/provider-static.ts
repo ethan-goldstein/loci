@@ -134,6 +134,8 @@ export async function loadCorpus(): Promise<Corpus> {
     cluster: new Uint8Array(cluster),
     level: new Uint8Array(level),
     session: new Uint32Array(session),
+    // The demo was never sorted (it has no transcripts to sort by), so there is nothing to fetch.
+    placed: new Uint8Array(m.n),
   };
 }
 

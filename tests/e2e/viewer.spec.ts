@@ -110,6 +110,82 @@ test('view options: labels, colour modes, dust, glow and depth', async ({ page }
   await expect(page.locator('#color-modes button[data-color="speaker"]')).toHaveAttribute('aria-checked', 'true');
 });
 
+test('colour by certainty: only on a sorted history, a lighter blue for proven, a darker one for less sure, grey for none', async ({ page }) => {
+  test.slow(); // four page loads on a software renderer
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const canvas = page.locator(stage);
+  const certainty = page.locator('#color-modes button[data-color="certainty"]');
+  // The demo was never sorted, so there is nothing to colour by: the button is not offered, and a link cannot ask for it.
+  await expect(certainty).toBeHidden();
+  await expect(page.locator('#color-modes button:visible')).toHaveCount(3);
+  await page.evaluate(() => {
+    location.hash = '#color=certainty&t=900';
+  });
+  await expect(canvas).toHaveAttribute('data-reveal', '0.900');
+  await expect(canvas).toHaveAttribute('data-color', 'project');
+
+  // A sorted history: the same demo, with a way of being placed made up for every chunk. The
+  // page is told the two things a sorted store tells it: the counts, and a code per chunk.
+  const pattern = [1, 1, 1, 1, 2, 2, 3, 3, 4, 0];
+  await page.route('**/api/manifest', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), placed: [600, 2400, 1200, 1200, 600] } });
+  });
+  await page.route('**/api/buffers/placed', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: Buffer.from(Uint8Array.from({ length: 6000 }, (_, i) => pattern[i % 10]!)) });
+  });
+  await page.goto('/?debug');
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(certainty).toBeVisible();
+  // Four ways to colour: two rows of two.
+  const at = await page.locator('#color-modes button').evaluateAll((els) => els.map((e) => ({ left: Math.round(e.getBoundingClientRect().left), top: Math.round(e.getBoundingClientRect().top) })));
+  expect(at).toHaveLength(4);
+  expect(at[1]!.top).toBe(at[0]!.top);
+  expect(at[3]!.top).toBe(at[2]!.top);
+  expect(at[2]!.top).toBeGreaterThan(at[0]!.top);
+  expect(at[2]!.left).toBe(at[0]!.left);
+
+  // The field, the key and the chart change together.
+  await certainty.click();
+  await expect(canvas).toHaveAttribute('data-color', 'certainty');
+  await expect(certainty).toHaveAttribute('aria-checked', 'true');
+  // Three colours, surest first. The one that stands for several ways of being placed says how many came by each.
+  await expect(page.locator('#mode-key .key-item')).toHaveText(['proven2,400', 'less sure3,000shared 1,200 · follows 1,200 · as started 600', 'unsorted600']);
+  await expect(page.locator('#mode-key .key-item').first()).toHaveAttribute('title', /files it worked on/);
+  await expect(page.locator('#mode-key .key-item').nth(1)).toHaveAttribute('title', /Shared: .*Follows: .*As started: /);
+  await expect(page.locator('#mode-key')).toContainText('Lighter blue is proven');
+  await expect(page.locator('#activity-table th[scope="col"]')).toHaveText(['Period', 'Proven', 'Less sure', 'Unsorted', 'Total']);
+  // Each point takes the colour of the way it was placed: the lighter blue, the darker blue, grey.
+  const colours = await page.evaluate(() => {
+    const { cloud } = (window as unknown as { __loci: { cloud: { colorOf: (particle: number, mode: string) => number[] } } }).__loci;
+    const hex = (rgb: number[]) => `#${rgb.map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('')}`;
+    return [0, 4, 6, 8, 9].map((particle) => hex(cloud.colorOf(particle, 'certainty')));
+  });
+  expect(colours).toEqual(['#6da7ec', '#256abf', '#256abf', '#256abf', '#898781']);
+  // A project's swatch means nothing while colour says something else.
+  expect(await page.locator('#legend .dot').first().evaluate((e) => getComputedStyle(e).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
+
+  // It goes into the address like any other colouring, and is remembered.
+  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 20_000 }).toBe('#view=map&color=certainty');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-color', 'certainty');
+
+  // The same viewer on a history that was never sorted falls back, without forgetting the choice.
+  await page.unroute('**/api/manifest');
+  await page.unroute('**/api/buffers/placed');
+  await page.goto('/?debug');
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-color', 'project');
+  await expect(certainty).toBeHidden();
+  await expect(page.locator('#color-modes button[data-color="project"]')).toHaveAttribute('aria-checked', 'true');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('loci.view') ?? '{}').color)).toBe('certainty');
+  expect(errors).toEqual([]);
+});
+
 /** Where the particles are, read from the page's own copy of the GPU state. Numbers only. */
 async function spread(page: import('@playwright/test').Page): Promise<{ maxX: number; maxY: number; maxZ: number; firstX: number; lastX: number }> {
   return page.evaluate(() => {

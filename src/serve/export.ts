@@ -2,6 +2,7 @@ import type { Engine } from '../engine.ts';
 import { kmeans } from '../index/kmeans.ts';
 import { graphLayout } from '../index/layout.ts';
 import { pca } from '../index/pca.ts';
+import { PLACED_NAMES, UNSORTED } from '../sort/label.ts';
 import { labelClusters, sentenceCount } from './labels.ts';
 
 /**
@@ -28,6 +29,12 @@ export interface Manifest {
    * for. It is always the last entry. Absent when the store has no such group.
    */
   unsorted?: number;
+  /**
+   * After `loci sort`: how many chunks came by their project in each way, by code (unsorted,
+   * proven, shared, follows, as started: see sort/label.ts). Only a sorted store has it, so it is
+   * also how a page knows it can colour by this.
+   */
+  placed?: number[];
   /** Regions of the layout, each named by its most distinctive words (may be empty). */
   clusters: { index: number; size: number; words: string[] }[];
   sessions: number;
@@ -54,6 +61,8 @@ export interface ViewerData {
   level: Uint8Array;
   /** Per particle: which conversation it belongs to, numbered in the order the conversations began. */
   session: Uint32Array;
+  /** Per particle: how it came by its project, as a code from sort/label.ts. All zero when the store was never sorted. */
+  placed: Uint8Array;
   /** Engine node -> particle index. */
   rankOf: Int32Array;
   /** Particle index -> engine node. */
@@ -120,6 +129,18 @@ export function buildViewerData(engine: Engine, opts: { demo: boolean; model: st
     session[r] = s;
   }
 
+  // How each chunk came by its project, when the store has been sorted. A code per chunk and
+  // nothing else: no path, no file name, none of the evidence the code was worked out from.
+  const placed = new Uint8Array(n);
+  const placedCounts = new Array<number>(PLACED_NAMES.length).fill(0);
+  if (engine.placed) {
+    for (let r = 0; r < n; r++) {
+      const code = engine.placed[nodeAt[r]!]!;
+      placed[r] = code < PLACED_NAMES.length ? code : UNSORTED;
+      placedCounts[placed[r]!]!++;
+    }
+  }
+
   const stats = engine.hnsw.stats();
   return {
     manifest: {
@@ -132,6 +153,7 @@ export function buildViewerData(engine: Engine, opts: { demo: boolean; model: st
       projects: ordered.map(([id, count], index) => ({ index, name: engine.projectName(id), count })),
       // Left out entirely when there is no such group, so an unsorted store's manifest is unchanged.
       ...(unsorted === undefined ? {} : { unsorted }),
+      ...(engine.placed ? { placed: placedCounts } : {}),
       clusters,
       sessions: sessionIndex.size,
       from: n ? engine.ts[nodeAt[0]!]! : 0,
@@ -146,6 +168,7 @@ export function buildViewerData(engine: Engine, opts: { demo: boolean; model: st
     cluster,
     level,
     session,
+    placed,
     rankOf,
     nodeAt,
   };

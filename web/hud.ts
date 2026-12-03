@@ -2,7 +2,7 @@ import type { ChunkResponse, Manifest, Mode, ProfileView, RepeatItem, RepeatsVie
 import { isArrange, isSavedArrange } from './arrange.ts';
 import type { ArrangeName, SavedArrange } from './arrange.ts';
 import { renderProfile } from './Profile.ts';
-import { SLOTS, SPEAKER, TIME_GRADIENT, isColorMode, projectColor } from './palette.ts';
+import { CERTAINTY, PLACED, PLACED_MEANS, SLOTS, SPEAKER, TIME_GRADIENT, isColorMode, projectColor } from './palette.ts';
 import type { ColorMode } from './palette.ts';
 
 /**
@@ -127,6 +127,12 @@ export class Hud {
       });
     }
     const colorModes = [...document.querySelectorAll<HTMLButtonElement>('#color-modes button')];
+    // Colouring by how sure each project is needs a history that has been sorted. Without one the
+    // button is not offered, and a remembered or linked choice of it falls back without being forgotten.
+    const sorted = manifest.placed !== undefined;
+    for (const b of colorModes) if (b.dataset.color === 'certainty') b.hidden = !sorted;
+    el('color-modes').classList.toggle('four', sorted);
+    if (this.color === 'certainty' && !sorted) this.color = 'project';
     for (const b of colorModes) {
       b.addEventListener('click', () => {
         const mode = b.dataset.color;
@@ -234,6 +240,7 @@ export class Hud {
    * following a link shows what the link's writer saw without changing what this viewer prefers.
    */
   setColorMode(mode: ColorMode, remember = true): void {
+    if (mode === 'certainty' && this.manifest.placed === undefined) return;
     this.color = mode;
     if (remember && this.prefs.color !== mode) {
       this.prefs.color = mode;
@@ -269,6 +276,23 @@ export class Hud {
         row.append(dot, make('span', undefined, name));
         key.append(row);
       }
+    } else if (mode === 'certainty') {
+      // One row for each colour, surest first. A colour that stands for several ways of being
+      // placed says how many chunks came by each, and every row says what it means when pointed at.
+      const counts = this.manifest.placed ?? [];
+      const count = (code: number) => counts[code] ?? 0;
+      const say = (x: number) => x.toLocaleString('en-US');
+      for (const shade of CERTAINTY) {
+        const row = make('span', 'key-item key-row');
+        const held = shade.codes.filter((code) => count(code) > 0);
+        row.title = (held.length > 0 ? held : shade.codes).map((code) => `${PLACED[code]![0]!.toUpperCase()}${PLACED[code]!.slice(1)}: ${PLACED_MEANS[code]!}`).join(' ');
+        const dot = make('span', 'dot');
+        dot.style.background = shade.color;
+        row.append(dot, make('span', undefined, shade.name), make('span', 'key-count', say(shade.codes.reduce((sum: number, code) => sum + count(code), 0))));
+        if (shade.codes.length > 1 && held.length > 0) row.append(make('span', 'key-parts', held.map((code) => `${PLACED[code]!} ${say(count(code))}`).join(' · ')));
+        key.append(row);
+      }
+      key.append(make('span', 'muted key-note', 'how sure each chunk\'s project is. Lighter blue is proven. Grey has none.'));
     } else {
       const rest = this.realProjects - SLOTS;
       const unsorted = this.manifest.unsorted === undefined ? '' : ' Unsorted holds what no project could be proven for.';

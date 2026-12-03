@@ -407,6 +407,12 @@ input[type='range']:focus-visible {
   padding: 4px 4px;
 }
 
+/* Four ways to colour do not fit one row of this panel: two rows of two. */
+.view .segmented.four {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
 .mode-key {
   margin-top: 6px;
   min-height: 30px;
@@ -436,6 +442,32 @@ input[type='range']:focus-visible {
   align-items: center;
   gap: 5px;
   margin-right: 12px;
+}
+
+.mode-key .key-count {
+  font: 10px var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+/* A row of its own for each colour, with what it is made of under its name. */
+.mode-key .key-row {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 0;
+  margin: 0 0 3px;
+}
+
+.mode-key .key-parts {
+  flex: 1 0 100%;
+  padding-left: 13px;
+  font: 10px var(--mono);
+  color: var(--muted);
+}
+
+.mode-key .key-note {
+  display: block;
+  margin-top: 4px;
 }
 
 .mode-key .dot,

@@ -18,6 +18,8 @@ export interface Manifest {
   projects: { index: number; name: string; count: number }[];
   /** The entry of `projects` that holds chunks no project could be proven for, when there is one. */
   unsorted?: number;
+  /** On a sorted history: how many chunks came by their project in each way, by code (see palette.ts). */
+  placed?: number[];
   clusters: { index: number; size: number; words: string[] }[];
   sessions: number;
   from: number;
@@ -136,26 +138,28 @@ export interface Corpus {
   level: Uint8Array;
   /** Which conversation each particle belongs to, numbered in the order the conversations began. */
   session: Uint32Array;
+  /** How each particle came by its project, as a code (see palette.ts). All zero on a history that was never sorted. */
+  placed: Uint8Array;
 }
 
 export async function loadCorpus(): Promise<Corpus> {
   return checked(provider ? await (await provider).loadCorpus() : await loadFromServer());
 }
 
-const BUFFERS = ['pos', 'home', 'knn', 'meta', 'sentences', 'cluster', 'level', 'session'] as const;
+const BUFFERS = ['pos', 'home', 'knn', 'meta', 'sentences', 'cluster', 'level', 'session', 'placed'] as const;
 
 async function loadFromServer(attempt = 0): Promise<Corpus> {
   storeVersion = null; // nothing is loaded yet, so nothing can be stale
   const [first, ...rest] = await Promise.all([request('/api/manifest'), ...BUFFERS.map((name) => request(`/api/buffers/${name}`))]);
   const responses = [first!, ...rest];
-  // Nine requests, and the server may have swapped in a new copy between two of them.
+  // Ten requests, and the server may have swapped in a new copy between two of them.
   const versions = new Set(responses.map((r) => r.headers.get(STORE_HEADER)));
   if (versions.size > 1) {
     if (attempt < 2) return loadFromServer(attempt + 1);
     throw new Error('The store kept changing while it loaded. Reload the page in a moment.');
   }
   const manifest = (await first!.json()) as Manifest;
-  const [pos, home, knn, meta, sentences, cluster, level, session] = await Promise.all(rest.map((r) => r.arrayBuffer()));
+  const [pos, home, knn, meta, sentences, cluster, level, session, placed] = await Promise.all(rest.map((r) => r.arrayBuffer()));
   storeVersion = first!.headers.get(STORE_HEADER);
   return {
     manifest,
@@ -167,6 +171,7 @@ async function loadFromServer(attempt = 0): Promise<Corpus> {
     cluster: new Uint8Array(cluster!),
     level: new Uint8Array(level!),
     session: new Uint32Array(session!),
+    placed: new Uint8Array(placed!),
   };
 }
 
@@ -185,6 +190,8 @@ function checked(corpus: Corpus): Corpus {
     corpus.cluster.length === n &&
     corpus.level.length === n &&
     corpus.session.length === n &&
+    corpus.placed.length === n &&
+    (manifest.placed === undefined || (Array.isArray(manifest.placed) && manifest.placed.every((count) => Number.isInteger(count) && count >= 0))) &&
     Array.isArray(manifest.clusters) &&
     Array.isArray(manifest.projects);
   if (!ok) throw new Error('The data does not match its manifest');

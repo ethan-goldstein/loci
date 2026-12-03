@@ -12,6 +12,15 @@
  *
  * Sequential: one hue (blue), dark to light, used when colouring by time.
  *
+ * Ordered classes: how sure a chunk's project is, on a history that has been sorted. It is one
+ * scale and not a set of things, so it takes two steps of the same blue, the lighter one for
+ * proven and the darker for placed with less to go on, and the neutral grey for the chunks with
+ * no project at all. No new hue. The sort tells five ways apart, and a step of blue for each
+ * was tried first: where points pile up and glow, four blues wash out and cannot be told apart,
+ * so the three ways of being placed without proof share a step and the key gives their counts.
+ * The validator passes the two blues as an ordered ramp on this surface, and all three colours
+ * pair by pair under normal vision, protanopia and deuteranopia.
+ *
  * The shaders write straight to the canvas with no colour-space conversion, so everything here
  * stays in display (sRGB) values and matches the legend swatches exactly.
  */
@@ -25,8 +34,42 @@ const TIME_RAMP = ['#184f95', '#256abf', '#3987e5', '#6da7ec', '#b7d3f6'] as con
 
 export const SPEAKER = { human: SERIES[1], assistant: SERIES[0] } as const;
 
-/** Every way the points can be coloured, in the order of the buttons. */
-export const COLOR_MODES = ['project', 'time', 'speaker'] as const;
+/**
+ * How a chunk came by its project on a sorted history. The position is the code the server sends
+ * for each chunk (PLACED_NAMES in src/sort/label.ts: a unit test holds the two lists together).
+ */
+export const PLACED = ['unsorted', 'proven', 'shared', 'follows', 'as started'] as const;
+/** What each of those says about a chunk, for the key. */
+export const PLACED_MEANS = [
+  'No project could be proven for it.',
+  'The files it worked on are in this project.',
+  'It worked on several projects, and most of the work was in this one.',
+  'It did no work of its own, and the work around it was on this project.',
+  'There is no transcript to read, so it keeps the folder it was started in.',
+] as const;
+/**
+ * What the eye is asked to tell apart, surest first: a name, a colour and the codes it holds.
+ * Every code is in exactly one.
+ */
+export const CERTAINTY = [
+  { name: 'proven', color: '#6da7ec', codes: [1] },
+  { name: 'less sure', color: '#256abf', codes: [2, 3, 4] },
+  { name: 'unsorted', color: OTHER, codes: [0] },
+] as const;
+
+/** Which of those a code belongs to. A code this page does not know counts as having no project. */
+export function certaintyClass(code: number): number {
+  const found = CERTAINTY.findIndex((c) => (c.codes as readonly number[]).includes(code));
+  return found < 0 ? CERTAINTY.length - 1 : found;
+}
+
+/** The colour for a chunk placed this way. */
+export function certaintyColor(code: number): string {
+  return CERTAINTY[certaintyClass(code)]!.color;
+}
+
+/** Every way the points can be coloured, in the order of the buttons. The last needs a sorted history. */
+export const COLOR_MODES = ['project', 'time', 'speaker', 'certainty'] as const;
 export type ColorMode = (typeof COLOR_MODES)[number];
 
 export function isColorMode(value: unknown): value is ColorMode {

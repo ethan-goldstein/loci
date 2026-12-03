@@ -59,6 +59,9 @@ test('loads from static files only and introduces itself', async ({ page }) => {
   await expect(page.locator(stage)).toHaveAttribute('data-particles', '6000');
   await expect(page.locator('#fatal')).toBeHidden();
   await expect(page.locator('#demo-badge')).toBeVisible();
+  // The demo has no transcripts, so it was never sorted: colouring by how sure each project is is not offered.
+  await expect(page.locator('#color-modes button[data-color="certainty"]')).toBeHidden();
+  await expect(page.locator('#color-modes button:visible')).toHaveCount(3);
 
   // First visit: the welcome panel says what this is and that the data is invented.
   await expect(page.locator('#intro')).toBeVisible();

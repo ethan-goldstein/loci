@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Corpus } from './api.ts';
 import { LINKS_DRAWN, joinsProjects } from './arrange.ts';
-import { OTHER, SLOTS, SERIES, SPEAKER, hexRgb, timeRgb } from './palette.ts';
+import { OTHER, SLOTS, SERIES, SPEAKER, certaintyColor, hexRgb, timeRgb } from './palette.ts';
 import type { ColorMode, Rgb } from './palette.ts';
 
 /**
@@ -277,6 +277,8 @@ export class Cloud {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly rank: Float32Array;
   private readonly meta: Uint32Array;
+  /** How each particle came by its project, as a code. */
+  private readonly placed: Uint8Array;
   /** Which particle each edge vertex and each dust point belongs to, for recolouring. */
   private readonly edgeOwner: Uint32Array;
   private readonly dustOwner: Uint32Array;
@@ -325,6 +327,7 @@ export class Cloud {
     this.renderer = renderer;
     const { manifest, pos, home, knn, meta, sentences } = corpus;
     this.meta = meta;
+    this.placed = corpus.placed;
     const n = (this.n = manifest.n);
     const size = (this.size = manifest.textureSize);
     const texels = size * size;
@@ -603,6 +606,7 @@ export class Cloud {
   colorOf(particle: number, mode: ColorMode): Rgb {
     if (mode === 'time') return timeRgb(this.rank[particle] ?? 0);
     if (mode === 'speaker') return hexRgb(this.meta[particle * 3 + 2] === 0 ? SPEAKER.human : SPEAKER.assistant);
+    if (mode === 'certainty') return hexRgb(certaintyColor(this.placed[particle] ?? 0));
     const project = this.meta[particle * 3 + 1]!;
     return hexRgb(project < SLOTS ? SERIES[project]! : OTHER);
   }

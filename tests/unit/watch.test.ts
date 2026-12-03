@@ -250,10 +250,11 @@ describe('a running server follows its store', () => {
     const full = async () => {
       const res = await get('/api/manifest');
       if (!res.ok) return null;
-      return { ...((await res.json()) as { n: number; projects: { name: string; count: number }[]; unsorted?: number }), version: res.headers.get(STORE_HEADER) };
+      return { ...((await res.json()) as { n: number; projects: { name: string; count: number }[]; unsorted?: number; placed?: number[] }), version: res.headers.get(STORE_HEADER) };
     };
     const before = await full();
     expect(before).not.toHaveProperty('unsorted');
+    expect(before).not.toHaveProperty('placed');
 
     // What `loci sort` saves: the same chunks, each with a second label. Every third one is unsorted.
     const store = new Store(paths(cfg).db);
@@ -271,14 +272,36 @@ describe('a running server follows its store', () => {
     const unsortedCount = Math.ceil(first!.n / 3);
     expect(sorted.projects).toMatchObject([{ name: 'atlas', count: first!.n - unsortedCount }, { name: 'Unsorted', count: unsortedCount }]);
     expect(sorted.unsorted).toBe(1);
+    // How each chunk came by its project is counted by code (0 unsorted, 1 proven) and shipped as one code per particle.
+    expect(sorted.placed).toEqual([unsortedCount, first!.n - unsortedCount, 0, 0, 0]);
+    const codes = async () => new Uint8Array(await (await get('/api/buffers/placed')).arrayBuffer());
+    expect(await codes()).toHaveLength(first!.n);
+    expect((await codes()).reduce((sum, code) => sum + code, 0)).toBe(first!.n - unsortedCount);
+
+    // Sorting again can leave every chunk in its project and change only how it was proven to
+    // belong there. A page can colour by that, so it is a new copy as well.
+    const resort = new Store(paths(cfg).db);
+    resort.replaceSort(
+      [{ key: UNSORTED_KEY, name: 'Unsorted' }, { key: '~/code/atlas', name: 'atlas' }],
+      Array.from({ length: first!.n }, (_, i) => ({ chunkId: i + 1, project: i % 3 === 0 ? 0 : 1, placed: i % 3 === 0 ? 0 : 2 })),
+    );
+    resort.close();
+    const reproven = await until(async () => {
+      const m = await full();
+      return m && m.version !== sorted.version && (m.placed?.[2] ?? 0) > 0 ? m : null;
+    }, 'the new proof to be served');
+    expect(reproven.placed).toEqual([unsortedCount, 0, first!.n - unsortedCount, 0, 0]);
+    expect(reproven.projects).toEqual(sorted.projects);
+    expect((await codes()).reduce((sum, code) => sum + code, 0)).toBe(2 * (first!.n - unsortedCount));
 
     const again = new Store(paths(cfg).db);
     expect(again.clearSort()).toBe(first!.n);
     again.close();
     const back = await until(async () => {
       const m = await full();
-      return m && m.unsorted === undefined && m.version !== sorted.version ? m : null;
+      return m && m.unsorted === undefined && m.version !== reproven.version ? m : null;
     }, 'the first projects to be served again');
+    expect(back).not.toHaveProperty('placed');
     expect(back.projects).toEqual(before!.projects);
   });
 

@@ -1,5 +1,5 @@
 import { WEEK, timeBins } from './arrange.ts';
-import { OTHER, SERIES, SLOTS, SPEAKER, timeColor } from './palette.ts';
+import { CERTAINTY, OTHER, SERIES, SLOTS, SPEAKER, certaintyClass, timeColor } from './palette.ts';
 import type { ColorMode } from './palette.ts';
 
 /**
@@ -31,6 +31,8 @@ export interface ActivityData {
   /** 0 for a prompt you typed, 1 for the assistant. */
   role: Uint32Array | number[];
   projectNames: string[];
+  /** How each particle came by its project, as a code. Only read when colouring by that. */
+  placed: Uint8Array | number[];
 }
 
 export class Activity {
@@ -102,7 +104,7 @@ export class Activity {
   /** Re-bins by the current colouring. Colour follows the entity, never its rank in a week. */
   setMode(mode: ColorMode): void {
     this.mode = mode;
-    const { ts, project, role, projectNames } = this.data;
+    const { ts, project, role, projectNames, placed } = this.data;
     let pick: (i: number) => number;
     if (mode === 'speaker') {
       this.series = [
@@ -113,6 +115,10 @@ export class Activity {
     } else if (mode === 'time') {
       this.series = [{ name: 'Chunks', color: SERIES[0] }];
       pick = () => 0;
+    } else if (mode === 'certainty') {
+      // Surest at the bottom of each bar, the chunks with no project on top.
+      this.series = CERTAINTY.map((c) => ({ name: c.name[0]!.toUpperCase() + c.name.slice(1), color: c.color }));
+      pick = (i) => certaintyClass(placed[i] ?? 0);
     } else {
       const named = projectNames.slice(0, SLOTS).map((name, i) => ({ name, color: SERIES[i]! }));
       const rest = projectNames.length - named.length;

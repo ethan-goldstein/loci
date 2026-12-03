@@ -161,7 +161,7 @@ export function profileView(report: ProfileReport | null, engine: Engine): Profi
 
 export function buffersOf(data: ViewerData): Record<string, Buffer> {
   const bytes = (a: ArrayBufferView) => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
-  return { pos: bytes(data.pos), home: bytes(data.home), knn: bytes(data.knn), meta: bytes(data.meta), sentences: bytes(data.sentences), cluster: bytes(data.cluster), level: bytes(data.level), session: bytes(data.session) };
+  return { pos: bytes(data.pos), home: bytes(data.home), knn: bytes(data.knn), meta: bytes(data.meta), sentences: bytes(data.sentences), cluster: bytes(data.cluster), level: bytes(data.level), session: bytes(data.session), placed: bytes(data.placed) };
 }
 
 /**
@@ -325,8 +325,12 @@ function savedReports(cfg: Config, engine: Engine, data: ViewerData): { repeats:
 export function sameCorpus(a: Engine, b: Engine): boolean {
   if (a.n !== b.n || a.dim !== b.dim || a.sessions.size !== b.sessions.size) return false;
   if (JSON.stringify(a.projects) !== JSON.stringify(b.projects)) return false;
+  // Sorting again can leave every chunk in its project and still change how it was proven to
+  // belong there, which the page can colour by.
+  if ((a.placed === null) !== (b.placed === null)) return false;
   for (let i = 0; i < a.n; i++) {
     if (a.ts[i] !== b.ts[i] || a.project[i] !== b.project[i] || a.role[i] !== b.role[i] || a.sessionPk[i] !== b.sessionPk[i] || a.texts[i] !== b.texts[i]) return false;
+    if (a.placed && b.placed && a.placed[i] !== b.placed[i]) return false;
   }
   const floats = a.n * a.dim;
   for (let i = 0; i < floats; i++) if (a.vectors[i] !== b.vectors[i]) return false;
