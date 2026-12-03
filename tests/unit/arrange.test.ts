@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AROUND, ARRANGE, CLOCK, LANES, SAVED_ARRANGE, WEEK, arrangeAround, arrangeClock, clockDial, clockRadius, utcHour, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, claimOrder, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
+import { AROUND, ARRANGE, CLOCK, LANES, SAVED_ARRANGE, STRATA, WEEK, arrangeAround, arrangeClock, arrangeStrata, clockDial, clockRadius, utcHour, widestPlane, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, claimOrder, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
 import type { ArrangeInput, Arrangement } from '../../web/arrange.ts';
 
 const DAY = 24 * 3600;
@@ -51,6 +51,9 @@ function expectInsideBox(a: Arrangement, n: number): void {
     expect(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)).toBe(true);
     expect(Math.abs(x)).toBeLessThanOrEqual(a.box.halfW + 1e-6);
     expect(Math.abs(y)).toBeLessThanOrEqual(a.box.halfH + 1e-6);
+    // A shape that says how deep it is stays inside that too. (One looked at face on does not say:
+    // the islands keep a little of the map's depth, which the box has no need to count.)
+    if (a.box.halfD !== undefined) expect(Math.abs(z)).toBeLessThanOrEqual(a.box.halfD + 1e-6);
   }
   expect(a.lines.length % 6).toBe(0);
   expect(a.lines.every(Number.isFinite)).toBe(true);
@@ -1088,7 +1091,173 @@ describe('the clock arrangement', () => {
   });
 });
 
+describe('the flat sheet a cloud is widest along', () => {
+  const dot = (a: readonly number[], b: readonly number[]) => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
+
+  it('finds the two widest directions of a slab, widest first, at right angles', () => {
+    // Wide along x, half as wide along z, thin along y.
+    const rand = rng(5);
+    const slab = Float32Array.from({ length: 900 }, (_, k) => (rand() - 0.5) * [8, 0.4, 4][k % 3]! + [3, -2, 7][k % 3]!);
+    const plane = widestPlane(slab, 300);
+    expect(plane.centre[0]).toBeCloseTo(3, 0);
+    expect(plane.centre[1]).toBeCloseTo(-2, 0);
+    expect(plane.centre[2]).toBeCloseTo(7, 0);
+    expect(plane.u[0]).toBeGreaterThan(0.98);
+    expect(plane.v[2]).toBeGreaterThan(0.98);
+    expect(dot(plane.u, plane.u)).toBeCloseTo(1, 9);
+    expect(dot(plane.v, plane.v)).toBeCloseTo(1, 9);
+    expect(dot(plane.u, plane.v)).toBeCloseTo(0, 9);
+  });
+
+  it('finds a slab that is not lined up with any axis', () => {
+    // The same slab turned an eighth of a turn about z and then about x.
+    const rand = rng(5);
+    const c = Math.SQRT1_2;
+    const turned = new Float32Array(900);
+    for (let i = 0; i < 300; i++) {
+      const [x, y, z] = [(rand() - 0.5) * 8, (rand() - 0.5) * 0.4, (rand() - 0.5) * 4];
+      const [x1, y1] = [c * x - c * y, c * x + c * y];
+      turned.set([x1, c * y1 - c * z, c * y1 + c * z], i * 3);
+    }
+    const plane = widestPlane(turned, 300);
+    // The long way was x, which the turns took to (c, c*c, c*c); the thin way was y, to (-c, c*c, c*c).
+    expect(Math.abs(dot(plane.u, [c, 0.5, 0.5]))).toBeGreaterThan(0.98);
+    expect(Math.abs(dot(plane.u, [-c, 0.5, 0.5]))).toBeLessThan(0.1);
+    expect(Math.abs(dot(plane.v, [-c, 0.5, 0.5]))).toBeLessThan(0.1);
+    expect(dot(plane.u, plane.v)).toBeCloseTo(0, 9);
+  });
+
+  it('is the same every time, never a mirror image, and survives nothing, one point and a ball', () => {
+    const input = mapped(history(500, 60, 3));
+    expect(widestPlane(input.home!, 500)).toEqual(widestPlane(input.home!, 500));
+    for (const d of [widestPlane(input.home!, 500).u, widestPlane(input.home!, 500).v]) expect(Math.max(...d)).toBeGreaterThanOrEqual(Math.max(...d.map((x) => -x)));
+    expect(widestPlane(new Float32Array(0), 0)).toEqual({ centre: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0] });
+    expect(widestPlane(Float32Array.of(4, 5, 6), 1)).toEqual({ centre: [4, 5, 6], u: [1, 0, 0], v: [0, 1, 0] });
+    // Equally wide every way: nothing to choose between, so it is not turned at all.
+    const ball = widestPlane(Float32Array.of(1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1), 6);
+    expect(ball.u).toEqual([1, 0, 0]);
+    expect(ball.v).toEqual([0, 1, 0]);
+  });
+});
+
+describe('the strata arrangement', () => {
+  const input = mapped(history(3000, 150, 4));
+  const ground = (a: Arrangement, i: number) => Math.hypot(point(a, i)[0], point(a, i)[2]);
+
+  it('has depth, is finite, inside its box, the same every time, and drawn as a cloud from a little above', () => {
+    const a = arrangeStrata(input, 1.6);
+    expectInsideBox(a, input.n);
+    expect(a.faceOn).toBe(false);
+    expect(a.pitch).toBe(0);
+    expect(a.box.halfD).toBe(a.box.halfW);
+    expect(a.view?.phi).toBe(STRATA.phi);
+    expect(a.view!.phi!).toBeGreaterThan(0.8); // from above, but nowhere near straight down
+    expect(a.view!.phi!).toBeLessThan(Math.PI / 2);
+    expect(Array.from(arrangeStrata(input, 1.6).targets)).toEqual(Array.from(a.targets));
+    // It really does use the depth: a flat sheet standing up would not be strata.
+    let deep = 0;
+    for (let i = 0; i < input.n; i++) deep = Math.max(deep, Math.abs(point(a, i)[2]));
+    expect(deep).toBeGreaterThan(a.box.halfD! * 0.5);
+  });
+
+  it('raises the date through it: the oldest chunk on the floor, the newest on top', () => {
+    const a = arrangeStrata(input, 1.6);
+    expect(point(a, 0)[1]).toBeCloseTo(-a.box.halfH, 5);
+    expect(point(a, input.n - 1)[1]).toBeCloseTo(a.box.halfH, 5);
+    for (let i = 1; i < input.n; i++) expect(point(a, i)[1]).toBeGreaterThanOrEqual(point(a, i - 1)[1]);
+    // Height is the date and nothing else: half way through the months is half way up.
+    const t0 = input.ts[0]!;
+    const span = input.ts[input.n - 1]! - t0;
+    for (let i = 0; i < input.n; i += 97) expect(point(a, i)[1]).toBeCloseTo(-a.box.halfH + 2 * a.box.halfH * ((input.ts[i]! - t0) / span), 4);
+  });
+
+  it('lays the map flat without bending it: distances on the floor are the map\'s, to one scale', () => {
+    const a = arrangeStrata(input, 1.6);
+    const plane = widestPlane(input.home!, input.n);
+    const flat = (i: number) => {
+      const d = [0, 1, 2].map((k) => input.home![i * 3 + k]! - plane.centre[k]!);
+      return [d[0]! * plane.u[0] + d[1]! * plane.u[1] + d[2]! * plane.u[2], d[0]! * plane.v[0] + d[1]! * plane.v[1] + d[2]! * plane.v[2]] as const;
+    };
+    const body = Array.from({ length: input.n }, (_, i) => i).filter((i) => ground(a, i) < a.box.halfW * 0.8);
+    expect(body.length).toBeGreaterThan(input.n * 0.9);
+    const ratios: number[] = [];
+    for (let k = 0; k + 1 < body.length; k += 37) {
+      const [i, j] = [body[k]!, body[k + 1]!];
+      const onMap = Math.hypot(flat(i)[0] - flat(j)[0], flat(i)[1] - flat(j)[1]);
+      const onFloor = Math.hypot(point(a, i)[0] - point(a, j)[0], point(a, i)[2] - point(a, j)[2]);
+      if (onMap > 1e-3) ratios.push(onFloor / onMap);
+    }
+    expect(ratios.length).toBeGreaterThan(20);
+    for (const r of ratios) expect(r).toBeCloseTo(ratios[0]!, 4);
+  });
+
+  it('pulls the few far strays in to just beyond the body, in the direction they lay', () => {
+    const a = arrangeStrata(input, 1.6);
+    const reach = Array.from({ length: input.n }, (_, i) => ground(a, i)).sort((p, q) => p - q);
+    const edge = reach[Math.floor(input.n * 0.97)]!;
+    // The body fills most of the floor, and nothing sits more than a little outside it.
+    expect(edge).toBeGreaterThan(a.box.halfW * 0.75);
+    expect(reach[input.n - 1]!).toBeLessThanOrEqual(edge * 1.16);
+    expect(reach[input.n - 1]!).toBeGreaterThan(edge);
+  });
+
+  it('is at least as tall as it is wide, taller on a phone, and leaves the dates room there', () => {
+    const wide = arrangeStrata(input, 2.2);
+    const phone = arrangeStrata(input, 0.6);
+    for (const a of [wide, phone, arrangeStrata(input, 1)]) {
+      expectInsideBox(a, input.n);
+      expect(a.box.halfH).toBeGreaterThanOrEqual(a.box.halfW - 1e-9);
+    }
+    expect(phone.box.halfH / phone.box.halfW).toBeGreaterThan(1.4);
+    expect(phone.box.halfW).toBeLessThan(boxFor(0.6).halfW * 0.9);
+    // Seen from its angle, it takes the height the screen has: no taller, and not much shorter.
+    for (const [a, aspect] of [[wide, 2.2], [phone, 0.6]] as const) {
+      const seen = a.box.halfH * Math.sin(STRATA.phi) + a.box.halfD! * Math.cos(STRATA.phi);
+      expect(seen).toBeCloseTo(boxFor(aspect).halfH, 6);
+    }
+  });
+
+  it('hoops every month at its height and names them on one upright line', () => {
+    const a = arrangeStrata(input, 1.6);
+    expect(a.marks.length).toBeGreaterThanOrEqual(4); // five months of history
+    for (const [i, m] of a.marks.entries()) {
+      expect(m.kind).toBe('tick');
+      expect(m.at[0]).toBe(a.marks[0]!.at[0]);
+      expect(m.at[2]).toBe(a.marks[0]!.at[2]);
+      expect(Math.abs(m.at[1])).toBeLessThan(a.box.halfH);
+      if (i > 0) expect(m.at[1]).toBeGreaterThan(a.marks[i - 1]!.at[1]);
+    }
+    // Every hoop lies flat, and there is one at the floor, one on top and one for each month named.
+    const levels = new Set<string>();
+    let upright = 0;
+    for (let k = 0; k < a.lines.length; k += 6) {
+      if (a.lines[k + 1] === a.lines[k + 4]) levels.add(a.lines[k + 1]!.toFixed(4));
+      else upright++;
+    }
+    expect(levels.size).toBe(a.marks.length + 2);
+    expect(upright).toBe(1);
+  });
+
+  it('handles nothing, one chunk, a history with no map, and a map that is a single spot', () => {
+    expectInsideBox(arrangeStrata(mapped(history(0, 1, 1)), 1.6), 0);
+    const one = arrangeStrata(mapped(history(1, 1, 1)), 1.6);
+    expectInsideBox(one, 1);
+    expect(one.marks).toHaveLength(0);
+    // No map: the layers are still spread over the floor, not stacked on one line.
+    const bare = arrangeStrata(history(400, 60, 2), 1.6);
+    expectInsideBox(bare, 400);
+    expect(new Set(Array.from({ length: 400 }, (_, i) => `${point(bare, i)[0].toFixed(3)},${point(bare, i)[2].toFixed(3)}`)).size).toBeGreaterThan(300);
+    const spot = arrangeStrata({ ...history(50, 30, 1), home: new Float32Array(150).fill(2) }, 1.6);
+    expectInsideBox(spot, 50);
+    for (let i = 0; i < 50; i++) expect(ground(spot, i)).toBe(0);
+  });
+});
+
 describe('the line under the tabs', () => {
+  it('says the strata have depth and which way the date runs', () => {
+    expect(arrangeNote('strata', history(10, 30, 2))).toMatch(/laid flat.*oldest at the bottom.*turn/);
+  });
+
   it('says whose clock the dial reads', () => {
     expect(arrangeNote('clock', history(10, 30, 2))).toContain('in UTC');
     expect(arrangeNote('clock', { ...history(10, 30, 2), zone: 'local time' })).toContain('in local time');

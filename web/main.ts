@@ -8,7 +8,7 @@ import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
 import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search, similar } from './api.ts';
 import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse, TraceStep } from './api.ts';
-import { ARRANGE, arrangeAround, arrangeClock, arrangeNote, arrangeProjects, arrangeSessions, arrangeTimeline, boxFor, localHour, utcHour } from './arrange.ts';
+import { ARRANGE, arrangeAround, arrangeClock, arrangeNote, arrangeProjects, arrangeSessions, arrangeStrata, arrangeTimeline, boxFor, localHour, utcHour } from './arrange.ts';
 import type { ArrangeInput, ArrangeName, Arrangement, Lettering } from './arrange.ts';
 import { Cloud } from './Cloud.ts';
 import { Hud } from './hud.ts';
@@ -641,6 +641,8 @@ async function start(): Promise<void> {
         return around ? arrangeAround(arrangeInput, aspect, around) : null;
       case 'clock':
         return arrangeClock(arrangeInput, aspect);
+      case 'strata':
+        return arrangeStrata(arrangeInput, aspect);
       default:
         return null; // the map has its own places
     }
@@ -690,10 +692,15 @@ async function start(): Promise<void> {
     viewShift = [(free.cx - viewW / 2) / Math.max(1, viewW), (viewH / 2 - free.cy) / Math.max(1, viewH)];
     applyShift();
     const tan = Math.tan((camera.fov * Math.PI) / 360);
-    const tall = shape.box.halfH / (tan * (free.h / Math.max(1, viewH)));
-    const wide = shape.box.halfW / (tan * camera.aspect * (free.w / Math.max(1, viewW)));
-    const distance = Math.min(25, FRAME_MARGIN * Math.max(tall, wide));
-    const angles = shape.faceOn ? { theta: 0, phi: Math.PI / 2 } : {};
+    // A shape with depth is looked at from above, so its depth takes some of the screen's height,
+    // and it is as wide as its widest way round, because it may be turned.
+    const deep = shape.box.halfD ?? 0;
+    const phi = shape.view?.phi ?? Math.PI / 2;
+    const tall = (shape.box.halfH * Math.sin(phi) + deep * Math.abs(Math.cos(phi))) / (tan * (free.h / Math.max(1, viewH)));
+    const wide = Math.max(shape.box.halfW, deep) / (tan * camera.aspect * (free.w / Math.max(1, viewW)));
+    // Its near side is nearer than its middle and so looks larger: stand back by its depth as well.
+    const distance = Math.min(25, FRAME_MARGIN * Math.max(tall, wide) + deep);
+    const angles = shape.faceOn ? { theta: 0, phi: Math.PI / 2 } : { ...shape.view };
     rig.setHome(ORIGIN, distance, angles);
     rig.focus(ORIGIN, distance, { ...angles, instant });
     // A flat shape turned edge-on shows nothing, so it does not drift round by itself.
@@ -762,7 +769,7 @@ async function start(): Promise<void> {
     hud.setArrangeNote(arrangeNote(name, arrangeInput));
     canvas.dataset.arrange = name;
     canvas.dataset.settled = '0';
-    canvas.dataset.extent = next ? `${next.box.halfW.toFixed(3)},${next.box.halfH.toFixed(3)}` : '';
+    canvas.dataset.extent = next ? [next.box.halfW, next.box.halfH, ...(next.box.halfD ? [next.box.halfD] : [])].map((v) => v.toFixed(3)).join(',') : '';
     canvas.dataset.around = name === 'around' && around ? String(around.focus) : '-1';
   };
 

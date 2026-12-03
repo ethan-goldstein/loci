@@ -12,11 +12,11 @@
  */
 
 /** Every arrangement the viewer offers, in the order of its tabs and of the keys 1 to 9. */
-export const ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'around', 'clock'] as const;
+export const ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'around', 'clock', 'strata'] as const;
 export type ArrangeName = (typeof ARRANGE)[number];
 
 /** The ones that can be remembered or asked for in the address: they need nothing selected. */
-export const SAVED_ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'clock'] as const;
+export const SAVED_ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'clock', 'strata'] as const;
 export type SavedArrange = (typeof SAVED_ARRANGE)[number];
 
 export function isArrange(value: unknown): value is ArrangeName {
@@ -942,8 +942,171 @@ export function arrangeClock(input: ArrangeInput, _aspect: number): Arrangement 
   return { targets, box: { halfW: half, halfH: half }, pitch, faceOn: true, marks, lines: Float32Array.from(lines) };
 }
 
+// ---- strata -----------------------------------------------------------------------------------
+
+type Vec3 = [number, number, number];
+
+/** A flat sheet through a cloud of points: its middle and the two directions it runs in. */
+export interface Plane {
+  centre: Vec3;
+  u: Vec3;
+  v: Vec3;
+}
+
+/**
+ * The flat sheet that keeps the most of a cloud's shape: through its middle, along the two
+ * directions it is widest in. (The cloud's spread is a 3 by 3 table; turning it until only its
+ * diagonal is left gives those directions. Three numbers, so a handful of turns is exact.)
+ * Each direction points the way its largest part is positive, so the same cloud always gives the
+ * same sheet and never its mirror image.
+ */
+export function widestPlane(points: ArrayLike<number>, n: number): Plane {
+  const centre: Vec3 = [0, 0, 0];
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) centre[k] = centre[k]! + points[i * 3 + k]! / n;
+  const a = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
+  for (let i = 0; i < n; i++) {
+    for (let p = 0; p < 3; p++) for (let q = 0; q < 3; q++) a[p]![q] = a[p]![q]! + (points[i * 3 + p]! - centre[p]!) * (points[i * 3 + q]! - centre[q]!);
+  }
+  const turn = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  const size = Math.abs(a[0]![0]!) + Math.abs(a[1]![1]!) + Math.abs(a[2]![2]!);
+  for (let sweep = 0; sweep < 32; sweep++) {
+    if (Math.abs(a[0]![1]!) + Math.abs(a[0]![2]!) + Math.abs(a[1]![2]!) <= size * 1e-14) break;
+    for (const [p, q] of [
+      [0, 1],
+      [0, 2],
+      [1, 2],
+    ] as const) {
+      if (a[p]![q] === 0) continue;
+      const lean = (a[q]![q]! - a[p]![p]!) / (2 * a[p]![q]!);
+      const t = (lean < 0 ? -1 : 1) / (Math.abs(lean) + Math.sqrt(lean * lean + 1));
+      const c = 1 / Math.sqrt(t * t + 1);
+      const s = t * c;
+      for (const m of [a, turn]) {
+        for (let k = 0; k < 3; k++) {
+          const kp = m[k]![p]!;
+          const kq = m[k]![q]!;
+          m[k]![p] = c * kp - s * kq;
+          m[k]![q] = s * kp + c * kq;
+        }
+      }
+      for (let k = 0; k < 3; k++) {
+        const pk = a[p]![k]!;
+        const qk = a[q]![k]!;
+        a[p]![k] = c * pk - s * qk;
+        a[q]![k] = s * pk + c * qk;
+      }
+    }
+  }
+  // Widest first. Equally wide ones keep the order x, y, z, so a round cloud is not turned at all.
+  const order = [0, 1, 2].sort((p, q) => a[q]![q]! - a[p]![p]! || p - q);
+  const axis = (j: number): Vec3 => {
+    const d: Vec3 = [turn[0]![j]!, turn[1]![j]!, turn[2]![j]!];
+    const big = d.reduce((best, x, k) => (Math.abs(x) > Math.abs(d[best]!) + 1e-12 ? k : best), 0);
+    return d[big]! < 0 ? [-d[0], -d[1], -d[2]] : d;
+  };
+  return { centre, u: axis(order[0]!), v: axis(order[1]!) };
+}
+
+/** The strata are looked at from a little above, so the sheet at each date can be seen into. */
+export const STRATA = { phi: 1.15 } as const;
+
+/** How far outside the body of the map a stray chunk may sit, as a share of the body's radius. */
+const STRAY = 0.15;
+
+/** A circle lying flat at height `y`, as short straight pieces. */
+function hoop(y: number, r: number, out: number[], segments = 72): void {
+  for (let k = 0; k < segments; k++) {
+    const a = (k / segments) * 2 * Math.PI;
+    const b = ((k + 1) / segments) * 2 * Math.PI;
+    out.push(r * Math.cos(a), y, r * Math.sin(a), r * Math.cos(b), y, r * Math.sin(b));
+  }
+}
+
+/**
+ * When each topic was alive: the map laid flat, and the date rising through it, oldest at the
+ * bottom. A topic that was talked about for a week is a thin layer; one that keeps coming back is
+ * a column; a new subject starts a patch of floor that had nothing under it.
+ *
+ * The map has three directions and the floor has two, so the map is flattened onto the sheet
+ * that keeps the most of its shape (`widestPlane`). The few chunks that lie far outside the body
+ * of the map are pulled in to just beyond its edge, so they do not shrink everything else. A
+ * hoop marks each month, named on one upright line. It has depth: it is turned, not read flat.
+ */
+export function arrangeStrata(input: ArrangeInput, aspect: number): Arrangement {
+  const { n, ts, home } = input;
+  const room = boxFor(aspect);
+  const lean = { sin: Math.sin(STRATA.phi), cos: Math.cos(STRATA.phi) };
+  // Seen from above, the floor's depth takes some of the screen's height. The stack is at least
+  // as tall as it is wide, and on a narrow screen it leaves room for the dates beside it.
+  const radius = Math.min(room.halfW * 0.86, room.halfH / (lean.sin + lean.cos));
+  const halfH = (room.halfH - radius * lean.cos) / lean.sin;
+  const body = radius / (1 + STRAY) / 1.05; // the hoops run just outside the furthest stray
+
+  const t0 = n ? ts[0]! : 0;
+  const span = Math.max(1, (n ? ts[n - 1]! : 1) - t0);
+  const height = (t: number) => -halfH + 2 * halfH * Math.min(1, Math.max(0, (t - t0) / span));
+  const targets = new Float32Array(n * 3);
+  const floor = new Float32Array(n * 2);
+  if (home) {
+    const plane = widestPlane(home, n);
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < 3; k++) {
+        const d = home[i * 3 + k]! - plane.centre[k]!;
+        floor[i * 2] = floor[i * 2]! + d * plane.u[k]!;
+        floor[i * 2 + 1] = floor[i * 2 + 1]! + d * plane.v[k]!;
+      }
+    }
+  } else {
+    // No map to lay flat: an even disc, so the layers can still be seen.
+    for (let i = 0; i < n; i++) {
+      const r = Math.sqrt((i * 0.6180339887) % 1);
+      floor[i * 2] = r * Math.cos(i * GOLDEN_ANGLE);
+      floor[i * 2 + 1] = r * Math.sin(i * GOLDEN_ANGLE);
+    }
+  }
+  // The body of the map is everything but its furthest few chunks.
+  const reach = Float32Array.from({ length: n }, (_, i) => Math.hypot(floor[i * 2]!, floor[i * 2 + 1]!)).sort();
+  const far = reach[Math.min(n - 1, Math.floor(n * 0.97))] ?? 0;
+  // A map that is a single spot has no shape to keep: everything stands on the middle of the floor.
+  const edge = far > 1e-6 ? far : Infinity;
+  for (let i = 0; i < n; i++) {
+    const r = Math.hypot(floor[i * 2]!, floor[i * 2 + 1]!) / edge;
+    const kept = r <= 1 ? r : 1 + STRAY * (1 - Math.exp((1 - r) / 0.5));
+    const scale = r > 0 ? (body * kept) / (r * edge) : 0;
+    targets[i * 3] = floor[i * 2]! * scale;
+    targets[i * 3 + 1] = height(ts[i]!);
+    // The second direction runs away from the viewer, so from above the sheet reads the right way round.
+    targets[i * 3 + 2] = -floor[i * 2 + 1]! * scale;
+  }
+
+  const marks: Mark[] = [];
+  const lines: number[] = [];
+  const rim = radius / 1.05;
+  hoop(-halfH, rim, lines);
+  hoop(halfH, rim, lines);
+  lines.push(-rim, -halfH, 0, -rim, halfH, 0); // the line the dates are written on
+  if (n > 1) {
+    for (const tick of calendarTicks(t0, t0 + span)) {
+      const y = height(tick.t);
+      if (y <= -halfH + 1e-6 || y >= halfH - 1e-6) continue;
+      hoop(y, rim, lines);
+      marks.push({ text: tick.text, at: [-rim, y, 0], kind: 'tick', anchor: 'middle' });
+    }
+  }
+  return { targets, box: { halfW: radius, halfH, halfD: radius }, view: { phi: STRATA.phi }, pitch: 0, faceOn: false, marks, lines: Float32Array.from(lines) };
+}
+
 /** One line under the tabs saying what the current arrangement shows. */
 export function arrangeNote(name: ArrangeName, input: ArrangeInput): string {
+  if (name === 'strata') return 'the map laid flat, with the date rising through it: oldest at the bottom, newest on top. A column is a topic that kept coming back. Drag to turn it.';
   if (name === 'clock') return `by time of day, round a 24-hour dial with midnight at the top. Further out is a later date. Times are in ${input.zone ?? 'UTC'}.`;
   if (name === 'around') return 'around the selected chunk: the nearer the centre, the more alike. Rings are similarity, where 1 is identical. Each chunk keeps the direction it lies in on the map.';
   if (name === 'sessions') {

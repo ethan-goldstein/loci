@@ -448,6 +448,81 @@ test('arrange by: a 24-hour dial, the time of day round it and the date outward'
   expect(errors).toEqual([]);
 });
 
+test('arrange by: strata, the map laid flat with the date rising through it', async ({ page }) => {
+  test.slow(); // a glide and two page loads on a software renderer
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const canvas = page.locator(stage);
+  await page.keyboard.press('7');
+  await expect(canvas).toHaveAttribute('data-arrange', 'strata');
+  await expect(page.locator(tab('strata'))).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#arrange-note')).toContainText('laid flat');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#labels')).toBeHidden();
+
+  // It says how deep it is, and it is at least as tall as it is wide.
+  const [halfW, halfH, halfD] = (await canvas.getAttribute('data-extent'))!.split(',').map(Number) as [number, number, number];
+  expect(halfD).toBe(halfW);
+  expect(halfH).toBeGreaterThanOrEqual(halfW);
+
+  type Hook = { cloud: { n: number; positions: Float32Array }; rig: { phi: number }; view: () => { shape: { targets: Float32Array } | null } };
+  const seen = await page.evaluate(() => {
+    const { cloud, rig, view } = (window as unknown as { __loci: Hook }).__loci;
+    const targets = view().shape!.targets;
+    const p = cloud.positions;
+    let off = 0;
+    let deep = 0;
+    let wide = 0;
+    let rising = true;
+    for (let i = 0; i < cloud.n; i++) {
+      for (let k = 0; k < 3; k++) off = Math.max(off, Math.abs(p[i * 4 + k]! - targets[i * 3 + k]!));
+      deep = Math.max(deep, Math.abs(p[i * 4 + 2]!));
+      wide = Math.max(wide, Math.abs(p[i * 4]!));
+      if (i > 0 && targets[i * 3 + 1]! < targets[(i - 1) * 3 + 1]!) rising = false;
+    }
+    return { off, deep, wide, rising, floor: p[1]!, top: p[(cloud.n - 1) * 4 + 1]!, phi: rig.phi };
+  });
+  // Every particle is where the arrangement put it: later is higher, and the floor has depth as well as width.
+  expect(seen.off).toBeLessThan(2e-3);
+  expect(seen.rising).toBe(true);
+  expect(seen.floor).toBeCloseTo(-halfH, 2);
+  expect(seen.top).toBeCloseTo(halfH, 2);
+  expect(seen.deep).toBeGreaterThan(halfD * 0.5);
+  expect(seen.deep).toBeLessThanOrEqual(halfD + 1e-3);
+  expect(seen.wide).toBeLessThanOrEqual(halfW + 1e-3);
+  // Looked at from above, not from the side and not straight down.
+  expect(seen.phi).toBeGreaterThan(0.9);
+  expect(seen.phi).toBeLessThan(1.4);
+
+  // The months are named, as text.
+  const months = page.locator('#marks .mark-tick');
+  expect(await months.count()).toBeGreaterThan(5);
+  await expect(page.locator('#marks button')).toHaveCount(0);
+  await expect.poll(async () => months.evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5).length), { timeout: 20_000 }).toBeGreaterThan(3);
+
+  // A chunk can still be found and opened here.
+  await page.locator('#q').fill('sourdough starter');
+  await page.locator('#q').press('Enter');
+  await expect(page.locator('#results-list li')).toHaveCount(12);
+  await page.keyboard.press('Escape');
+
+  // With reduced motion it arrives at once, and still from above: never edge on.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'strata'); // remembered
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  const still = await page.evaluate(() => (window as unknown as { __loci: Hook }).__loci.rig.phi);
+  expect(still).toBeGreaterThan(0.9);
+  expect(still).toBeLessThan(1.4);
+  await page.keyboard.press('2');
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  // A flat view after it is looked at straight on again.
+  await expect.poll(async () => page.evaluate(() => (window as unknown as { __loci: Hook }).__loci.rig.phi), { timeout: 20_000 }).toBeCloseTo(Math.PI / 2, 2);
+  expect(errors).toEqual([]);
+});
+
 test('arrange by: around the selected point, by how alike everything is', async ({ page }) => {
   test.slow(); // two glides and three page loads on a software renderer
   const errors: string[] = [];
