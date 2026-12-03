@@ -86,7 +86,8 @@ body {
   top: 18px;
   left: 20px;
   bottom: 22px;
-  width: 196px;
+  /* Wide enough for two columns of arrangement tiles, each with its drawing, name and key. */
+  width: 220px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -234,8 +235,13 @@ body {
   margin: 8px 0 5px;
 }
 
+/* Two columns of five: the keys run down the first column, then down the second. */
 .arrange .segmented {
-  flex-direction: column;
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(5, auto);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 4px;
   padding: 0;
   background: transparent;
   border: 0;
@@ -244,10 +250,12 @@ body {
 .arrange .segmented button {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 5px;
   width: 100%;
-  padding: 5px 8px;
+  min-width: 0;
+  padding: 5px 5px;
   font-size: 12px;
+  letter-spacing: 0;
   text-align: left;
 }
 
@@ -260,14 +268,34 @@ body {
   cursor: default;
 }
 
+/* A small drawing of the shape each arrangement makes, in the tile's own text colour. */
+.arrange .glyph {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.arrange .glyph .dot {
+  fill: currentColor;
+  stroke: none;
+}
+
+.arrange .name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
 .arrange .key {
-  min-width: 16px;
-  padding: 0 4px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
+  flex: none;
   color: var(--muted);
   font-size: 10px;
-  text-align: center;
 }
 
 #arrange-modes button[aria-disabled='true'] {
@@ -665,6 +693,31 @@ button.mark-name.leftover {
   color: var(--text);
   pointer-events: none;
   white-space: nowrap;
+}
+
+/* One line that says why something is not available yet, or that something was done. It goes away by itself. */
+.notice {
+  position: fixed;
+  z-index: 6;
+  left: 50%;
+  /* Just under the search box and its buttons, where nothing else is written. */
+  top: 122px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(520px, calc(100vw - 32px));
+  margin: 0;
+  padding: 7px 12px;
+  background: rgba(8, 11, 17, 0.94);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: 12px/1.4 var(--sans);
+  text-align: center;
+  pointer-events: none;
+}
+
+body.touring .notice {
+  display: none !important;
 }
 
 /* ---- timeline ---- */
@@ -1262,7 +1315,9 @@ body.touring .tooltip {
     display: none;
   }
   .arrange .segmented {
+    display: flex;
     flex-direction: row;
+    gap: 2px;
     padding: 2px;
     background: var(--panel);
     border: 1px solid var(--line);
@@ -1273,6 +1328,14 @@ body.touring .tooltip {
     flex: 1 0 auto;
     justify-content: center;
     width: auto;
+    padding: 5px 8px;
+  }
+  .arrange .name {
+    flex: none;
+    overflow: visible;
+  }
+  .notice {
+    top: 212px;
   }
   .arrange .segmented button[aria-checked='true'] {
     box-shadow: none;

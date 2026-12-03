@@ -787,7 +787,11 @@ async function start(): Promise<void> {
     if (name !== 'around') return setArrange(name);
     if (cloud.selected < 0) {
       if (arrange === 'around') rig.home();
-      else hud.setArrangeNote('select a point first: click one in any view, then come back here to see what is like it.');
+      else {
+        const reason = 'select a point first: click one in any view, then come back here to see what is like it.';
+        hud.setArrangeNote(reason);
+        hud.notify(reason);
+      }
       return;
     }
     if (arrange === 'around' && around?.focus === cloud.selected) return rig.home();
@@ -835,7 +839,7 @@ async function start(): Promise<void> {
     const chosen = String(cloud.selected);
     if (canvas.dataset.selected !== chosen) {
       canvas.dataset.selected = chosen;
-      hud.setAroundEnabled(cloud.selected >= 0 || arrange === 'around');
+      hud.setArrangeEnabled('around', cloud.selected >= 0 || arrange === 'around');
     }
 
     // Nothing can be pointed at while it is gliding to a new place: the positions on hand are stale.

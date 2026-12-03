@@ -390,6 +390,9 @@ test('arrange by: around the selected point, by how alike everything is', async 
   // not press a control marked unavailable unless told to.)
   await aroundTab.click({ force: true });
   await expect(page.locator('#arrange-note')).toContainText('select a point first');
+  // The same reason is said in the notice line, which a narrow screen can see too.
+  await expect(page.locator('#notice')).toBeVisible();
+  await expect(page.locator('#notice')).toContainText('select a point first');
   await page.keyboard.press('5');
   await expect(canvas).toHaveAttribute('data-arrange', 'map');
 

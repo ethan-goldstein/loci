@@ -177,16 +177,46 @@ export class Hud {
    * tour borrows the map and gives the view back) or it is one that needs something selected.
    */
   setArrange(name: ArrangeName, remember = true): void {
-    for (const b of this.arrangeButtons) b.setAttribute('aria-checked', String(b.dataset.arrange === name));
+    for (const b of this.arrangeButtons) {
+      const on = b.dataset.arrange === name;
+      b.setAttribute('aria-checked', String(on));
+      // On a narrow screen the tiles are one row that scrolls: the chosen one must not be off its edge.
+      // Only the row moves. `scrollIntoView` could also move the page, which has nowhere to go.
+      const row = b.parentElement;
+      if (on && row && row.scrollWidth > row.clientWidth + 1) {
+        const left = b.offsetLeft - row.offsetLeft;
+        if (left < row.scrollLeft) row.scrollLeft = left;
+        else if (left + b.offsetWidth > row.scrollLeft + row.clientWidth) row.scrollLeft = left + b.offsetWidth - row.clientWidth;
+      }
+    }
     if (remember && isSavedArrange(name) && this.prefs.arrange !== name) {
       this.prefs.arrange = name;
       savePrefs(this.prefs);
     }
   }
 
-  /** The "around" tab needs a selected point. Until there is one it is shown as unavailable. */
-  setAroundEnabled(on: boolean): void {
-    for (const b of this.arrangeButtons) if (b.dataset.arrange === 'around') b.setAttribute('aria-disabled', String(!on));
+  /**
+   * Some arrangements need something first (a selected point, an answer from the server). Until
+   * they have it their tile is shown as unavailable. It can still be pressed, and says what it needs.
+   */
+  setArrangeEnabled(name: ArrangeName, on: boolean): void {
+    for (const b of this.arrangeButtons) if (b.dataset.arrange === name) b.setAttribute('aria-disabled', String(!on));
+  }
+
+  private noticeTimer = 0;
+
+  /**
+   * Says one line for a few seconds: why something is not available yet, or that something was
+   * done. Unlike the line under the tiles, it is there on a narrow screen too.
+   */
+  notify(text: string): void {
+    const box = el('notice');
+    box.textContent = text;
+    box.hidden = false;
+    window.clearTimeout(this.noticeTimer);
+    this.noticeTimer = window.setTimeout(() => {
+      box.hidden = true;
+    }, 4200);
   }
 
   /** The line under the tabs: what the current arrangement shows. */

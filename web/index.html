@@ -49,20 +49,31 @@
       <nav id="arrange" class="panel arrange" aria-label="Ways to arrange the points">
         <p class="label">arrange by</p>
         <div class="segmented" id="arrange-modes" role="radiogroup" aria-label="Arrange by">
+          <!-- Each tile carries a small drawing of its shape. The drawings are decoration: the name is the label. -->
           <button type="button" role="radio" aria-checked="true" data-arrange="map" title="By meaning: similar messages sit together (key 1)">
-            <span>map</span><span class="key" aria-hidden="true">1</span>
+            <svg class="glyph" viewBox="0 0 14 14" aria-hidden="true">
+              <circle class="dot" cx="3" cy="4" r="1.1" /><circle class="dot" cx="7.5" cy="3" r="1.1" /><circle class="dot" cx="10.5" cy="6.5" r="1.1" />
+              <circle class="dot" cx="5.5" cy="8" r="1.1" /><circle class="dot" cx="9.5" cy="11" r="1.1" /><circle class="dot" cx="3" cy="11.5" r="1.1" />
+            </svg>
+            <span class="name">map</span><span class="key" aria-hidden="true">1</span>
           </button>
           <button type="button" role="radio" aria-checked="false" data-arrange="timeline" title="By date, one lane per project (key 2)">
-            <span>timeline</span><span class="key" aria-hidden="true">2</span>
+            <svg class="glyph" viewBox="0 0 14 14" aria-hidden="true"><path d="M1 12.5h12M3 12.5v-4M7 12.5v-8M11 12.5v-3" /></svg>
+            <span class="name">timeline</span><span class="key" aria-hidden="true">2</span>
           </button>
           <button type="button" role="radio" aria-checked="false" data-arrange="projects" title="One island per project, sized by its number of chunks (key 3)">
-            <span>projects</span><span class="key" aria-hidden="true">3</span>
+            <svg class="glyph" viewBox="0 0 14 14" aria-hidden="true"><circle cx="4.6" cy="5" r="3.3" /><circle cx="10.8" cy="4.2" r="1.9" /><circle cx="9.4" cy="10.4" r="2.5" /></svg>
+            <span class="name">projects</span><span class="key" aria-hidden="true">3</span>
           </button>
           <button type="button" role="radio" aria-checked="false" data-arrange="sessions" title="One disc per conversation, in date order, sized by its length (key 4)">
-            <span>sessions</span><span class="key" aria-hidden="true">4</span>
+            <svg class="glyph" viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M1 6.6h12M1 12.6h12" /><circle cx="3.6" cy="4.3" r="2" /><circle cx="9.6" cy="3.8" r="2.5" /><circle cx="4" cy="10.7" r="1.6" /><circle cx="9.2" cy="10.3" r="2" />
+            </svg>
+            <span class="name">sessions</span><span class="key" aria-hidden="true">4</span>
           </button>
           <button type="button" role="radio" aria-checked="false" aria-disabled="true" data-arrange="around" title="Everything placed by how alike it is to the selected point (key 5)">
-            <span>around</span><span class="key" aria-hidden="true">5</span>
+            <svg class="glyph" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.6" /><circle cx="7" cy="7" r="2.9" /><circle class="dot" cx="7" cy="7" r="1.1" /></svg>
+            <span class="name">around</span><span class="key" aria-hidden="true">5</span>
           </button>
         </div>
         <p id="arrange-note" class="arrange-note" aria-live="polite"></p>
@@ -125,6 +136,7 @@
     </aside>
 
     <div id="tooltip" class="tooltip" hidden></div>
+    <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
     <div id="activity-tip" class="tooltip chart-tip" hidden></div>
 
     <footer class="timeline">
