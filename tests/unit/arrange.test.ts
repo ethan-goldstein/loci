@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { AROUND, ARRANGE, CLOCK, LANES, LINKS_DRAWN, RING, SAVED_ARRANGE, STRATA, WEEK, arrangeAround, arrangeClock, arrangeStrata, arrangeTies, clockDial, clockRadius, joinsProjects, projectTies, ringArcs, utcHour, widestPlane, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, claimOrder, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
-import type { ArrangeInput, Arrangement } from '../../web/arrange.ts';
+import { AROUND, ARRANGE, CLOCK, ECHO, ECHO_ROWS, LANES, LINKS_DRAWN, RING, SAVED_ARRANGE, STRATA, WEEK, arrangeAround, arrangeClock, arrangeEchoes, arrangeStrata, arrangeTies, clockDial, echoRows, clockRadius, joinsProjects, projectTies, ringArcs, utcHour, widestPlane, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, claimOrder, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
+import type { ArrangeInput, Arrangement, EchoGroup } from '../../web/arrange.ts';
 
 const DAY = 24 * 3600;
 const START = Date.UTC(2026, 0, 5) / 1000; // a Monday
@@ -75,6 +75,10 @@ describe('the names of the arrangements', () => {
     // Around needs a selected point, so it is a real arrangement but never a remembered one.
     expect(isArrange('around')).toBe(true);
     expect(isSavedArrange('around')).toBe(false);
+    // Echoes needs the list of what is repeated, which the page can ask for by itself, so it is remembered.
+    expect(isArrange('echoes')).toBe(true);
+    expect(isSavedArrange('echoes')).toBe(true);
+    expect(ARRANGE).toHaveLength(9); // one for each of the keys 1 to 9
     for (const bad of ['', 'Map', 'constructor', '__proto__', 'toString', null, undefined, 3, {}]) {
       expect(isArrange(bad)).toBe(false);
       expect(isSavedArrange(bad)).toBe(false);
@@ -1508,7 +1512,266 @@ describe('the ties arrangement', () => {
   });
 });
 
+/** Invented repeats: `count` things, the first said in the most chunks, each spread over the whole history. */
+function repeated(input: ArrangeInput, count: number, seed = 31): EchoGroup[] {
+  const rand = rng(seed);
+  return Array.from({ length: count }, (_, g) => {
+    const size = Math.max(2, Math.round(40 / (g + 1)));
+    return { particles: Array.from({ length: size }, () => Math.floor(rand() * input.n)) };
+  });
+}
+
+describe('sharing the chunks out between the rows', () => {
+  it('gives every chunk to one row or to none, and counts both', () => {
+    const input = history(900, 120, 4);
+    const groups = repeated(input, 8);
+    const rows = echoRows(input.n, groups);
+    expect(rows.rowOf).toHaveLength(900);
+    expect(rows.groups).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    const counted = new Array<number>(rows.groups.length).fill(0);
+    let rest = 0;
+    for (const row of rows.rowOf) {
+      if (row < 0) rest++;
+      else counted[row]!++;
+    }
+    expect(counted).toEqual(rows.counts);
+    expect(rest).toBe(rows.rest);
+    expect(rows.counts.reduce((a, b) => a + b, 0) + rows.rest).toBe(900);
+  });
+
+  it('gives a chunk that two things name to the first of them', () => {
+    const rows = echoRows(10, [{ particles: [1, 2, 3] }, { particles: [3, 4] }, { particles: [4, 3] }, { particles: [9] }]);
+    expect(Array.from(rows.rowOf)).toEqual([-1, 0, 0, 0, 1, -1, -1, -1, -1, 2]);
+    // The third thing has nothing left that is its own, so it gets no row, and the fourth keeps its own number.
+    expect(rows.groups).toEqual([0, 1, 3]);
+    expect(rows.counts).toEqual([3, 1, 1]);
+    expect(rows.rest).toBe(5);
+  });
+
+  it('has at most twelve rows, and fewer when asked', () => {
+    const input = history(4000, 200, 5);
+    const groups = repeated(input, 40);
+    expect(ECHO_ROWS).toBe(12);
+    expect(echoRows(input.n, groups).groups).toHaveLength(12);
+    expect(echoRows(input.n, groups, 5).groups).toEqual([0, 1, 2, 3, 4]);
+    expect(echoRows(input.n, groups, 0)).toMatchObject({ groups: [], counts: [], rest: 4000 });
+  });
+
+  it('ignores chunk numbers that are not chunks of this history', () => {
+    const rows = echoRows(5, [{ particles: [-1, 5, 99, 2.5, Number.NaN, 4, 4] }, { particles: [] }, { particles: [7] }]);
+    expect(Array.from(rows.rowOf)).toEqual([-1, -1, -1, -1, 0]);
+    expect(rows.groups).toEqual([0]);
+    expect(rows.counts).toEqual([1]);
+    expect(echoRows(0, [{ particles: [0] }])).toMatchObject({ groups: [], rest: 0 });
+  });
+});
+
+describe('the echoes arrangement', () => {
+  const input = history(3000, 180, 5);
+  const groups = repeated(input, 20);
+  const rows = echoRows(input.n, groups);
+
+  it('is the same every time, finite and inside its box, on any screen', () => {
+    for (const aspect of [0.6, 1, 1.6, 2.2]) {
+      const a = arrangeEchoes(input, aspect, groups);
+      expectInsideBox(a, input.n);
+      expect(Array.from(arrangeEchoes(input, aspect, groups).targets)).toEqual(Array.from(a.targets));
+      expect(a.faceOn).toBe(true);
+      expect(a.pitch).toBeGreaterThan(0);
+      for (let i = 0; i < input.n; i++) expect(point(a, i)[2]).toBe(0);
+    }
+  });
+
+  it('stands each row above the next, and all of them above the strip', () => {
+    const a = arrangeEchoes(input, 1.6, groups);
+    const low = new Array<number>(rows.groups.length).fill(Infinity);
+    const high = new Array<number>(rows.groups.length).fill(-Infinity);
+    let stripTop = -Infinity;
+    for (let i = 0; i < input.n; i++) {
+      const row = rows.rowOf[i]!;
+      const y = point(a, i)[1];
+      if (row < 0) stripTop = Math.max(stripTop, y);
+      else {
+        low[row] = Math.min(low[row]!, y);
+        high[row] = Math.max(high[row]!, y);
+      }
+    }
+    for (let r = 1; r < rows.groups.length; r++) expect(high[r]!).toBeLessThan(low[r - 1]!);
+    expect(stripTop).toBeLessThan(low[rows.groups.length - 1]!);
+  });
+
+  it('runs every row and the strip left to right by date, on the same weeks', () => {
+    const a = arrangeEchoes(input, 1.6, groups);
+    const axis = timeBins(input.ts);
+    // Two chunks of the same week are in the same bar whichever row they are in, and a later week is further right.
+    const edges = new Array<{ min: number; max: number } | undefined>(axis.bins);
+    for (let i = 0; i < input.n; i++) {
+      const bin = binOf(input.ts[i]!, axis);
+      const x = point(a, i)[0];
+      const e = (edges[bin] ??= { min: Infinity, max: -Infinity });
+      e.min = Math.min(e.min, x);
+      e.max = Math.max(e.max, x);
+    }
+    let last = -Infinity;
+    for (const e of edges) {
+      if (!e) continue;
+      expect(e.min).toBeGreaterThan(last);
+      last = e.max;
+    }
+  });
+
+  it('puts no two chunks in the same place', () => {
+    const a = arrangeEchoes(input, 1.6, groups);
+    const seen = new Set<string>();
+    for (let i = 0; i < input.n; i++) seen.add(`${point(a, i)[0].toFixed(5)},${point(a, i)[1].toFixed(5)}`);
+    expect(seen.size).toBe(input.n);
+  });
+
+  it('marks the strip quiet and nothing else, and spaces the rows further apart to match', () => {
+    const a = arrangeEchoes(input, 1.6, groups);
+    expect(a.quiet).toHaveLength(input.n);
+    for (let i = 0; i < input.n; i++) expect(a.quiet![i]).toBe(rows.rowOf[i]! < 0 ? 1 : 0);
+    expect(a.loud).toBeGreaterThanOrEqual(1);
+    expect(a.loud).toBeLessThanOrEqual(ECHO.loud);
+    // Neighbours in a row are `loud` gaps apart, and neighbours in the strip one.
+    const axis = timeBins(input.ts);
+    const gaps = (quiet: number) => {
+      const level = new Map<string, number[]>();
+      for (let i = 0; i < input.n; i++) {
+        if (a.quiet![i] !== quiet) continue;
+        const key = `${binOf(input.ts[i]!, axis)}:${point(a, i)[1].toFixed(5)}`;
+        level.set(key, [...(level.get(key) ?? []), point(a, i)[0]]);
+      }
+      let least = Infinity;
+      for (const xs of level.values()) {
+        xs.sort((p, q) => p - q);
+        for (let k = 1; k < xs.length; k++) least = Math.min(least, xs[k]! - xs[k - 1]!);
+      }
+      return least;
+    };
+    expect(gaps(1)).toBeCloseTo(a.pitch, 5);
+    expect(gaps(0)).toBeCloseTo(a.pitch * a.loud!, 5);
+  });
+
+  it('makes a row closer set, not taller than its room, when one week is full of one thing', () => {
+    const busy = history(3000, 180, 5);
+    const week = Array.from({ length: busy.n }, (_, i) => i).filter((i) => busy.ts[i]! - busy.ts[0]! < 7 * DAY);
+    const burst = [{ particles: week }, ...repeated(busy, 6)];
+    expect(week.length).toBeGreaterThan(60);
+    const a = arrangeEchoes(busy, 1.6, burst);
+    expectInsideBox(a, busy.n);
+    // Without that week the rows have the gap they like, whatever the strip's is. With it, a smaller one.
+    const calm = arrangeEchoes(busy, 1.6, repeated(busy, 6));
+    expect(calm.loud! * calm.pitch).toBeGreaterThan(ECHO.step * 0.9);
+    expect(calm.loud! * calm.pitch).toBeLessThanOrEqual(ECHO.step + 1e-9);
+    expect(a.loud! * a.pitch).toBeLessThan(calm.loud! * calm.pitch * 0.8);
+    const placed = echoRows(busy.n, burst);
+    let rowLow = Infinity;
+    let nextHigh = -Infinity;
+    for (let i = 0; i < busy.n; i++) {
+      if (placed.rowOf[i] === 0) rowLow = Math.min(rowLow, point(a, i)[1]);
+      if (placed.rowOf[i] === 1) nextHigh = Math.max(nextHigh, point(a, i)[1]);
+    }
+    expect(nextHigh).toBeLessThan(rowLow);
+  });
+
+  it('numbers each row as its thing is numbered in the list, with how many chunks it holds', () => {
+    const a = arrangeEchoes(input, 1.6, groups);
+    const marks = a.marks.filter((m) => m.kind === 'row');
+    expect(marks).toHaveLength(rows.groups.length);
+    marks.forEach((m, r) => {
+      expect(m.text).toBe(`#${rows.groups[r]! + 1}`);
+      expect(m.pick).toBe(rows.groups[r]);
+      expect(m.note).toBe(String(rows.counts[r]));
+      expect(m.anchor).toBe('start');
+      expect(m.at[0]).toBeCloseTo(-a.box.halfW, 6);
+    });
+    // Top to bottom in the order of the list.
+    for (let r = 1; r < marks.length; r++) expect(marks[r]!.at[1]).toBeLessThan(marks[r - 1]!.at[1]);
+    // Every chunk is to the right of the numbers.
+    let leftmost = Infinity;
+    for (let i = 0; i < input.n; i++) leftmost = Math.min(leftmost, point(a, i)[0]);
+    expect(leftmost).toBeGreaterThan(-a.box.halfW + 0.05);
+  });
+
+  it('shows numbers, counts and dates, and never a word of what was said', () => {
+    const a = arrangeEchoes(input, 1.6, groups);
+    for (const m of a.marks) {
+      if (m.kind === 'row') expect(`${m.text} ${m.note ?? ''}`).toMatch(/^#\d+ [\d,]*$/);
+      else if (m.text !== 'everything else') expect(m.text).toMatch(/^((Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|Q[1-4])( \d{4})?|\d{4}|\d{4}-\d\d-\d\d)$/);
+    }
+    const rest = a.marks.find((m) => m.text === 'everything else');
+    expect(rest?.note).toBe(rows.rest.toLocaleString('en-US'));
+    expect(a.marks.filter((m) => m.kind === 'name')).toHaveLength(0);
+  });
+
+  it('drops the counts, not the numbers, where the picture is too narrow for both', () => {
+    // A phone: the lettering is large beside the picture.
+    const narrow = arrangeEchoes(input, 0.6, groups, { letter: 0.06, pad: 0.2 });
+    const marks = narrow.marks.filter((m) => m.kind === 'row');
+    expect(marks).toHaveLength(rows.groups.length);
+    for (const m of marks) expect(m.note).toBeUndefined();
+    expectInsideBox(narrow, input.n);
+    // On a wide screen there is room for both.
+    const wide = arrangeEchoes(input, 2, groups, { letter: 0.02, pad: 0.06 });
+    for (const m of wide.marks.filter((mark) => mark.kind === 'row')) expect(m.note).toMatch(/^\d+$/);
+    // The numbers never take more than three tenths of the width, whatever the lettering.
+    const huge = arrangeEchoes(input, 0.6, groups, { letter: 0.4, pad: 1 });
+    expectInsideBox(huge, input.n);
+    let leftmost = Infinity;
+    for (let i = 0; i < input.n; i++) leftmost = Math.min(leftmost, point(huge, i)[0]);
+    expect(leftmost).toBeLessThan(-huge.box.halfW + 0.3 * 2 * huge.box.halfW + 0.2);
+  });
+
+  it('draws a line under every row and under the strip, and one up from each date', () => {
+    const a = arrangeEchoes(input, 1.6, groups);
+    let level = 0;
+    let upright = 0;
+    for (let k = 0; k < a.lines.length; k += 6) {
+      if (a.lines[k + 1] === a.lines[k + 4]) level++;
+      else upright++;
+    }
+    expect(level).toBe(rows.groups.length + 1);
+    expect(upright).toBe(a.marks.filter((m) => m.kind === 'tick' && m.text !== 'everything else').length);
+  });
+
+  it('copes with nothing repeated, one chunk and none', () => {
+    const none = arrangeEchoes(input, 1.6, []);
+    expectInsideBox(none, input.n);
+    expect(none.quiet).toBeUndefined();
+    expect(none.loud).toBeUndefined();
+    expect(none.marks.filter((m) => m.kind === 'row')).toHaveLength(0);
+    expect(none.marks.find((m) => m.text === 'everything else')).toBeUndefined();
+
+    const one = arrangeEchoes(history(1, 1, 1), 1.6, [{ particles: [0] }]);
+    expectInsideBox(one, 1);
+    expect(Array.from(one.quiet!)).toEqual([0]);
+    expect(one.marks.filter((m) => m.kind === 'row')).toHaveLength(1);
+
+    const empty = arrangeEchoes(history(0, 1, 1), 1.6, [{ particles: [0] }]);
+    expect(empty.targets).toHaveLength(0);
+    expect(empty.lines.every(Number.isFinite)).toBe(true);
+
+    // Everything is in a row: the strip is empty and still has its line.
+    const all = arrangeEchoes(history(40, 30, 2), 1.6, [{ particles: Array.from({ length: 40 }, (_, i) => i) }]);
+    expectInsideBox(all, 40);
+    expect(Array.from(all.quiet!).every((q) => q === 0)).toBe(true);
+    expect(all.marks.find((m) => m.text === 'everything else')?.note).toBe('0');
+  });
+});
+
 describe('the line under the tabs', () => {
+  it('says how many things have a row in echoes, and how many chunks are in none', () => {
+    const input = history(900, 120, 4);
+    const groups = repeated(input, 8);
+    const rows = echoRows(input.n, groups);
+    expect(arrangeNote('echoes', input, groups)).toContain('each of the 8 things you repeat most');
+    expect(arrangeNote('echoes', input, groups)).toContain(`the other ${rows.rest.toLocaleString('en-US')} chunks`);
+    expect(arrangeNote('echoes', input, repeated(input, 40))).toContain('each of the 12 things');
+    expect(arrangeNote('echoes', input, [{ particles: [3] }])).toContain('one row for the thing you repeat most');
+    expect(arrangeNote('echoes', input)).toContain('the other 900 chunks');
+  });
+
   it('counts the links that join projects out of the links drawn', () => {
     const input = linked(history(1200, 60, 4));
     const ties = projectTies(input);

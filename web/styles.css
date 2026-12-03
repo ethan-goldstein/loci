@@ -463,6 +463,12 @@ input[type='range']:focus-visible {
   -webkit-backdrop-filter: blur(10px);
 }
 
+/* The number a repeated thing carries, here and on its row in the echoes arrangement. */
+.results .ordinal {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
 .results .kind {
   padding: 0 5px;
   border: 1px solid var(--line-strong);
@@ -517,18 +523,25 @@ input[type='range']:focus-visible {
   will-change: transform;
 }
 
-/* A name stands for a project and can be clicked to show only that project. */
-button.mark-name {
+/* A name stands for a project and can be clicked to show only that project. A row's number opens what the row stands for. */
+button.mark-name,
+button.mark-row {
   cursor: pointer;
 }
 
-button.mark-name:hover {
+button.mark-name:hover,
+button.mark-row:hover {
   background: rgba(160, 185, 220, 0.25);
 }
 
-button.mark-name[aria-pressed='true'] {
+button.mark-name[aria-pressed='true'],
+button.mark-row[aria-pressed='true'] {
   background: rgba(160, 185, 220, 0.3);
   box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.mark-row {
+  font-variant-numeric: tabular-nums;
 }
 
 /* The group that belongs to no project is named the way the legend names it: quieter than a project. */

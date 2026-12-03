@@ -609,6 +609,139 @@ test('arrange by: ties, projects round a ring, joined where they talk about the 
   expect(errors).toEqual([]);
 });
 
+test('arrange by: echoes, a row for each thing that keeps being said', async ({ page }) => {
+  test.slow(); // several glides and a page load on a software renderer
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const canvas = page.locator(stage);
+  type Hook = { cloud: { n: number; positions: Float32Array; quietShown: number; quietParticles: number }; rig: { distance: number } };
+  const quietShown = () => page.evaluate(() => (window as unknown as { __loci: Hook }).__loci.cloud.quietShown);
+  const echoesTab = page.locator(tab('echoes'));
+  // The tile is offered once the list of what is repeated has been read, and says how many rows there will be.
+  await expect(echoesTab).toHaveAttribute('aria-disabled', 'false');
+  await expect(canvas).toHaveAttribute('data-echoes', '12');
+  // In the map no chunk is background.
+  expect(await quietShown()).toBe(0);
+
+  await page.keyboard.press('9');
+  await expect(canvas).toHaveAttribute('data-arrange', 'echoes');
+  await expect(echoesTab).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#arrange-note')).toContainText('each of the 12 things you repeat most');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#labels')).toBeHidden();
+
+  // Twelve numbered rows, in the order of the list, each with how many chunks it holds. No words.
+  const rows = page.locator('#marks button.mark-row');
+  await expect(rows).toHaveCount(12);
+  const read = await rows.evaluateAll((els) => els.map((e) => ({ number: e.firstChild?.textContent ?? '', count: Number(e.querySelector('.mark-note')?.textContent) })));
+  expect(read.map((r) => r.number)).toEqual(Array.from({ length: 12 }, (_, i) => `#${i + 1}`));
+  for (const r of read) expect(r.count).toBeGreaterThanOrEqual(1);
+  for (let k = 1; k < 4; k++) expect(read[k]!.count).toBeLessThanOrEqual(read[k - 1]!.count);
+  await expect.poll(async () => rows.evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0).length), { timeout: 20_000 }).toBe(12);
+  // The rows are above one another, top to bottom.
+  const tops = await rows.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+  for (let k = 1; k < tops.length; k++) expect(tops[k]!).toBeGreaterThan(tops[k - 1]!);
+
+  // Every other chunk is the strip: the rows and the strip account for every chunk between them.
+  const strip = page.locator('#marks .mark-tick', { hasText: 'everything else' });
+  const rest = Number((await strip.locator('.mark-note').textContent())!.replace(/,/g, ''));
+  expect(read.reduce((a, r) => a + r.count, 0) + rest).toBe(6000);
+  await expect(page.locator('#arrange-note')).toContainText(`the other ${rest.toLocaleString('en-US')} chunks`);
+  await expect.poll(quietShown, { timeout: 20_000 }).toBe(1);
+  expect(await page.evaluate(() => (window as unknown as { __loci: Hook }).__loci.cloud.quietParticles)).toBe(rest);
+
+  // Flat, inside its box, and the strip is under every row: most chunks are low in the picture.
+  const [halfW, halfH] = (await canvas.getAttribute('data-extent'))!.split(',').map(Number) as [number, number];
+  const shape = await page.evaluate(() => {
+    const { cloud } = (window as unknown as { __loci: Hook }).__loci;
+    const p = cloud.positions;
+    let wide = 0;
+    let tall = 0;
+    let depth = 0;
+    const ys: number[] = [];
+    for (let i = 0; i < cloud.n; i++) {
+      wide = Math.max(wide, Math.abs(p[i * 4]!));
+      tall = Math.max(tall, Math.abs(p[i * 4 + 1]!));
+      depth = Math.max(depth, Math.abs(p[i * 4 + 2]!));
+      ys.push(p[i * 4 + 1]!);
+    }
+    ys.sort((a, b) => a - b);
+    return { wide, tall, depth, median: ys[Math.floor(ys.length / 2)]! };
+  });
+  expect(shape.depth).toBeLessThan(1e-3);
+  expect(shape.wide).toBeLessThanOrEqual(halfW + 1e-3);
+  expect(shape.tall).toBeLessThanOrEqual(halfH + 1e-3);
+  expect(shape.median).toBeLessThan(-halfH * 0.3);
+
+  // A row's number opens the list on that row's thing and lights its chunks where they stand.
+  await expect(page.locator('#repeats')).toBeHidden();
+  await rows.nth(2).click();
+  await expect(page.locator('#repeats')).toBeVisible();
+  const items = page.locator('#repeats-list li button');
+  await expect(items.nth(2)).toHaveAttribute('aria-current', 'true');
+  await expect(items.nth(2).locator('.ordinal')).toHaveText('#3');
+  await expect(rows.nth(2)).toHaveAttribute('aria-pressed', 'true');
+  expect(Number(await canvas.getAttribute('data-repeat'))).toBeGreaterThanOrEqual(read[2]!.count);
+  // The picture is still echoes, laid out again beside the list, and every row keeps its number.
+  await expect(canvas).toHaveAttribute('data-arrange', 'echoes');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(rows).toHaveCount(12);
+  const panelLeft = (await page.locator('#repeats').boundingBox())!.x;
+  await expect.poll(async () => rows.evaluateAll((els) => Math.max(...els.map((e) => e.getBoundingClientRect().right))), { timeout: 20_000 }).toBeLessThan(panelLeft);
+  // Choosing in the list marks the row, and the other way about.
+  await items.nth(0).click();
+  await expect(rows.nth(0)).toHaveAttribute('aria-pressed', 'true');
+  await expect(rows.nth(2)).toHaveAttribute('aria-pressed', 'false');
+  await page.locator('#repeats-close').click();
+  await expect(rows.nth(0)).toHaveAttribute('aria-pressed', 'false');
+  await expect(canvas).toHaveAttribute('data-repeat', '0');
+
+  // No other arrangement has a background.
+  await page.keyboard.press('2');
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  expect(await quietShown()).toBe(0);
+  await expect(page.locator('#marks button.mark-row')).toHaveCount(0);
+
+  // Remembered, though it has to ask for the list again before it can lay itself out.
+  await page.keyboard.press('9');
+  await expect(canvas).toHaveAttribute('data-arrange', 'echoes');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'echoes', { timeout: 20_000 });
+  await expect(page.locator('#marks button.mark-row')).toHaveCount(12);
+  expect(errors).toEqual([]);
+});
+
+test('arrange by: echoes says what it needs when nothing has been found to repeat', async ({ page }) => {
+  // A store whose repeats have not been worked out yet.
+  await page.route('**/api/repeats', (route) => route.fulfill({ json: { available: false, reason: 'Run `loci repeats` to compute this.' } }));
+  await ready(page);
+  const canvas = page.locator(stage);
+  const echoesTab = page.locator(tab('echoes'));
+  await expect(echoesTab).toHaveAttribute('aria-disabled', 'true');
+  await expect(canvas).toHaveAttribute('data-echoes', '0');
+  // It can still be pressed, and says why nothing happened, where a narrow screen can see it too.
+  await echoesTab.click({ force: true });
+  await expect(page.locator('#notice')).toBeVisible();
+  await expect(page.locator('#notice')).toContainText('loci repeats');
+  await expect(page.locator('#arrange-note')).toContainText('loci repeats');
+  await page.keyboard.press('9');
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(echoesTab).toHaveAttribute('aria-checked', 'false');
+
+  // The same when the list is there and empty.
+  await page.unroute('**/api/repeats');
+  await page.route('**/api/repeats', (route) => route.fulfill({ json: { available: true, minSessions: 3, groups: 0, share: 0, items: [] } }));
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(echoesTab).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('9');
+  await expect(page.locator('#notice')).toContainText('nothing here has been said in enough separate conversations');
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+});
+
 test('arrange by: around the selected point, by how alike everything is', async ({ page }) => {
   test.slow(); // two glides and three page loads on a software renderer
   const errors: string[] = [];

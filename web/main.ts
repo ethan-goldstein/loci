@@ -8,8 +8,8 @@ import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
 import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search, similar } from './api.ts';
 import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse, TraceStep } from './api.ts';
-import { ARRANGE, arrangeAround, arrangeClock, arrangeNote, arrangeProjects, arrangeSessions, arrangeStrata, arrangeTies, arrangeTimeline, boxFor, localHour, utcHour } from './arrange.ts';
-import type { ArrangeInput, ArrangeName, Arrangement, Lettering } from './arrange.ts';
+import { ARRANGE, arrangeAround, arrangeClock, arrangeEchoes, arrangeNote, arrangeProjects, arrangeSessions, arrangeStrata, arrangeTies, arrangeTimeline, boxFor, echoRows, localHour, utcHour } from './arrange.ts';
+import type { ArrangeInput, ArrangeName, Arrangement, EchoGroup, Lettering } from './arrange.ts';
 import { Cloud } from './Cloud.ts';
 import { Hud } from './hud.ts';
 import { setupIntro } from './intro.ts';
@@ -236,6 +236,7 @@ async function start(): Promise<void> {
     forgetThread();
     hud.clearResults();
     canvas.dataset.hits = '0';
+    marks.setPick(null);
   };
 
   const runSearch = async (query: string, mode: Mode) => {
@@ -342,6 +343,7 @@ async function start(): Promise<void> {
         hideThread();
         cloud.setGlow([], false);
         canvas.dataset.repeat = '0';
+        marks.setPick(null);
         return;
       }
       clearSearch();
@@ -378,10 +380,15 @@ async function start(): Promise<void> {
       trace.clear();
       forgetThread();
       hitSet = new Set(item.particles);
-      cloud.setGlow(item.particles.map((p) => [p, 1] as [number, number]), true);
+      // In echoes the whole picture is about what is repeated: this one is lit where it stands,
+      // the other rows are left as they are to be read against it, and nothing moves.
+      const inRows = arrange === 'echoes';
+      cloud.setGlow(item.particles.map((p) => [p, 1] as [number, number]), !inRows);
       canvas.dataset.repeat = String(item.particles.length);
+      const index = repeatsCache?.items?.indexOf(item) ?? -1;
+      marks.setPick(index >= 0 ? index : null);
       if (reveal < 1) setReveal(1);
-      if (item.particles.length > 0) {
+      if (item.particles.length > 0 && !inRows) {
         const centre = new THREE.Vector3();
         for (const p of item.particles) centre.add(where(p));
         centre.multiplyScalar(1 / item.particles.length);
@@ -403,7 +410,20 @@ async function start(): Promise<void> {
     rig.focus(centre, Math.min(6, Math.max(0.7, radius * 2.4)));
   });
   // Names and dates for the other arrangements. A name is a project: clicking it is the legend's click.
-  const marks = new Marks(document.getElementById('marks') as HTMLElement, (project) => hud.toggleProject(project));
+  // A row's number stands for one of the things that keep being repeated: clicking it opens that one in their list.
+  const marks = new Marks(
+    document.getElementById('marks') as HTMLElement,
+    (project) => hud.toggleProject(project),
+    (pick) => {
+      if (!repeatsCache) return;
+      if (!hud.repeatsOpen) {
+        clearSearch();
+        hud.showRepeats(repeatsCache);
+        canvas.dataset.repeats = String(repeatsCache.items?.length ?? 0);
+      }
+      hud.focusRepeat(pick);
+    },
+  );
   scene.add(marks.group);
   canvas.dataset.marks = '0';
   canvas.dataset.labels = '1';
@@ -568,7 +588,7 @@ async function start(): Promise<void> {
     // side) it is built again; otherwise the camera is simply put back where the shape fits.
     const free = freeArea();
     // The islands also leave room for their names, which do not shrink with the window.
-    const resized = (arrange === 'projects' || arrange === 'ties') && Math.abs(Math.log(free.w / shapeWidth)) > 0.15;
+    const resized = (arrange === 'projects' || arrange === 'ties' || arrange === 'echoes') && Math.abs(Math.log(free.w / shapeWidth)) > 0.15;
     if (resized || Math.abs(Math.log(free.w / free.h / shapeAspect)) > 0.22) setArrange(arrange, { again: true, remember: false });
     else frameShape(true);
   }).observe(canvas);
@@ -603,6 +623,8 @@ async function start(): Promise<void> {
   /** What "around" is centred on, and how alike that chunk is to every other. Kept so the shape can be rebuilt. */
   let around: { focus: number; sims: Float32Array } | null = null;
   let aroundAbort: AbortController | null = null;
+  /** What "echoes" has rows for: the chunks of each thing that keeps being repeated. Null until that list has been read. */
+  let echoes: EchoGroup[] | null = null;
   /** How much wider than its shape the framed view is, so the shape does not touch the panels. */
   const FRAME_MARGIN = 1.08;
   /** A name's letter width and the fixed room around it, in CSS pixels. Measured once, from a real mark. */
@@ -647,6 +669,8 @@ async function start(): Promise<void> {
         return arrangeStrata(arrangeInput, aspect);
       case 'ties':
         return arrangeTies(arrangeInput, aspect, lettering(free));
+      case 'echoes':
+        return echoes ? arrangeEchoes(arrangeInput, aspect, echoes, lettering(free)) : null;
       default:
         return null; // the map has its own places
     }
@@ -670,9 +694,10 @@ async function start(): Promise<void> {
     let right = viewW - (narrow ? 16 : 24);
     const top = edge('#search-form', 'bottom', 110) + 18;
     let bottom = edge('.timeline', 'top', viewH - 130) - 18;
-    if (arrange === 'around') {
-      // Around is looked at with the selected chunk's panel open, so it keeps clear of whatever
-      // panels are open: beside them on a wide screen, above them on a narrow one.
+    if (arrange === 'around' || arrange === 'echoes') {
+      // Around is looked at with the selected chunk's panel open, and echoes with the list of what
+      // its rows repeat, so both keep clear of whatever panels are open: beside them on a wide
+      // screen, above them on a narrow one.
       for (const id of PANELS) {
         const panel = document.getElementById(id);
         if (!panel || panel.hidden) continue;
@@ -734,6 +759,7 @@ async function start(): Promise<void> {
    */
   const setArrange = (name: ArrangeName, opts: { instant?: boolean; remember?: boolean; again?: boolean } = {}) => {
     if (name === 'around' && !around) return; // nothing to be around yet
+    if (name === 'echoes' && !echoes) return; // nothing to have rows for yet
     if (name === arrange && !opts.again) {
       rig.home();
       return;
@@ -745,7 +771,7 @@ async function start(): Promise<void> {
     arrange = name;
     shape = next;
     fitted = true; // from here on the camera is placed by the arrangement, not by the first settle
-    cloud.setArrangement(next ? next.targets : null, { seconds: instant ? 0 : GLIDE, pitch: next?.pitch, ties: next?.ties });
+    cloud.setArrangement(next ? next.targets : null, { seconds: instant ? 0 : GLIDE, pitch: next?.pitch, ties: next?.ties, quiet: next?.quiet, loud: next?.loud });
     if (next) {
       shapeAspect = free.w / free.h;
       shapeWidth = free.w;
@@ -770,7 +796,7 @@ async function start(): Promise<void> {
     hud.hideTooltip();
     canvas.style.cursor = '';
     hud.setArrange(name, opts.remember !== false);
-    hud.setArrangeNote(arrangeNote(name, arrangeInput));
+    hud.setArrangeNote(arrangeNote(name, arrangeInput, echoes ?? undefined));
     canvas.dataset.arrange = name;
     canvas.dataset.settled = '0';
     canvas.dataset.extent = next ? [next.box.halfW, next.box.halfH, ...(next.box.halfD ? [next.box.halfD] : [])].map((v) => v.toFixed(3)).join(',') : '';
@@ -800,17 +826,50 @@ async function start(): Promise<void> {
     }
   };
 
-  // A panel opening or closing changes the room around has; the camera follows, the shape stays.
+  // A panel opening or closing changes the room around and echoes have. For around the camera
+  // follows and the shape stays. Echoes leaves room for its rows' numbers, which do not shrink
+  // with the picture, so it is laid out again for the room there is now.
   const panelWatch = new MutationObserver(() => {
     if (arrange === 'around') frameShape(reducedMotion);
+    else if (arrange === 'echoes') setArrange('echoes', { again: true, remember: false });
   });
   for (const id of PANELS) {
     const panel = document.getElementById(id);
     if (panel) panelWatch.observe(panel, { attributes: true, attributeFilter: ['hidden'] });
   }
 
-  /** A tab or a number key asks for an arrangement. "around" needs a selected point first. */
+  /**
+   * Reads the list of things that keep being repeated, once, and keeps the chunks of each for
+   * echoes to lay out. Answers with why echoes has nothing to show, or null when it has.
+   */
+  const readEchoes = async (): Promise<string | null> => {
+    if (echoes) return null;
+    try {
+      repeatsCache ??= await repeats();
+    } catch {
+      return 'could not read what you keep repeating. Try again in a moment.';
+    }
+    const nothing = 'echoes shows what you keep repeating, and nothing here has been said in enough separate conversations yet.';
+    if (!repeatsCache.available) return repeatsCache.reason ?? nothing;
+    const groups = (repeatsCache.items ?? []).map((item) => ({ particles: item.particles }));
+    if (echoRows(manifest.n, groups).groups.length === 0) return nothing;
+    echoes = groups;
+    hud.setArrangeEnabled('echoes', true);
+    canvas.dataset.echoes = String(echoRows(manifest.n, groups).groups.length);
+    return null;
+  };
+
+  /** A tab or a number key asks for an arrangement. "around" needs a selected point first, and "echoes" something repeated. */
   const requestArrange = (name: ArrangeName) => {
+    if (name === 'echoes') {
+      if (echoes) return setArrange(name);
+      void readEchoes().then((reason) => {
+        if (reason === null) return setArrange('echoes');
+        hud.setArrangeNote(reason);
+        hud.notify(reason);
+      });
+      return;
+    }
     if (name !== 'around') return setArrange(name);
     if (cloud.selected < 0) {
       if (arrange === 'around') rig.home();
@@ -827,6 +886,7 @@ async function start(): Promise<void> {
   hud.setArrangeNote(arrangeNote('map', arrangeInput));
   canvas.dataset.arrange = 'map';
   canvas.dataset.thread = '0';
+  canvas.dataset.echoes = '0';
 
   // Debug hook for tuning and tests, only with ?debug in the URL. Exposes rendering internals,
   // never conversation text.
@@ -1039,7 +1099,12 @@ async function start(): Promise<void> {
   // arrangement (#view=timeline). Without one, the page opens in the arrangement it was left in.
   const asked = parseHash(location.hash, CARDS.length);
   const opening = asked.view ?? hud.view.arrange;
-  if (opening !== 'map') setArrange(opening, { remember: false });
+  // Echoes has to ask what is repeated first. If there turns out to be nothing, the page stays in the map.
+  if (opening === 'echoes') {
+    void readEchoes().then((reason) => {
+      if (reason === null && arrange === 'map' && !tour.active) setArrange('echoes', { remember: false });
+    });
+  } else if (opening !== 'map') setArrange(opening, { remember: false });
   if (STATIC) {
     // The welcome panel's "try" buttons press the real controls, so they show what a visitor would do.
     setupIntro(
@@ -1054,6 +1119,8 @@ async function start(): Promise<void> {
   }
   if (asked.tour !== null) tour.open(asked.tour);
   else if (asked.query !== null) hud.search(asked.query);
+  // The echoes tile is greyed until there is something for it to show.
+  void readEchoes();
   canvas.dataset.ready = '1';
   raf = requestAnimationFrame(frame);
 

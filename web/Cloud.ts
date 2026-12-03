@@ -109,10 +109,11 @@ const COC = /* glsl */ `
 
 const POINT_VERT = /* glsl */ `
   attribute vec2 ref; attribute vec3 aColor; attribute float aRank; attribute float aRole; attribute float aSeed;
-  attribute float aGlow; attribute float aProject; attribute float aExpose;
+  attribute float aGlow; attribute float aProject; attribute float aExpose; attribute float aQuiet;
   uniform sampler2D uPos; uniform float uReveal; uniform float uPixelRatio; uniform float uScale; uniform float uTime;
   uniform float uDim; uniform float uFocus; uniform float uHover; uniform float uSelected;
   uniform float uFlat; uniform float uFlatExpose; uniform float uFlatSize;
+  uniform float uQuiet; uniform float uLoud; uniform float uLoudExpose;
   ${COC}
   varying vec3 vColor; varying float vAlpha; varying float vGlow;
   void main() {
@@ -136,7 +137,12 @@ const POINT_VERT = /* glsl */ `
     float scale = uPixelRatio * uScale;
     // Perspective attenuation, referenced to a viewing distance of 3 units.
     // In an exact arrangement a point is sized to the gap between points, so a bar reads as a bar.
-    float sharp = (3.0 * base * mix(1.0, uFlatSize, uFlat) + 6.0 * glow + 4.5 * fresh) * twinkle * scale * 3.0 / depth;
+    // Where an arrangement has a quiet part, the rest is what it is about: those points are spaced
+    // further apart and drawn larger to match, and the quiet ones are drawn fainter.
+    float hushed = aQuiet * uQuiet;
+    float subject = (1.0 - aQuiet) * uQuiet;
+    float loud = mix(1.0, uLoud, subject);
+    float sharp = (3.0 * base * mix(1.0, uFlatSize, uFlat) * loud + 6.0 * glow + 4.5 * fresh) * twinkle * scale * 3.0 / depth;
     // Answers and the point under the cursor stay mostly in focus so they can be read.
     float size = sharp + circleOfConfusion(depth, scale) * (1.0 - 0.75 * glow);
     gl_PointSize = clamp(size, 1.0, 30.0);
@@ -146,8 +152,11 @@ const POINT_VERT = /* glsl */ `
     vGlow = glow;
     // aExpose turns crowded regions down so they do not burn out to white under additive blending.
     // It was measured on the map; an exact arrangement is evenly spaced and has one value for all.
-    float expose = mix(aExpose, uFlatExpose, uFlat);
+    // The points an arrangement is about have their own spacing, and so their own value.
+    float expose = mix(aExpose, uFlatExpose * mix(1.0, uLoudExpose, subject), uFlat);
     vAlpha = shown * focus * mix(uDim, 1.0, clamp(glow + fresh, 0.0, 1.0)) * (0.7 + 0.2 * base) * spread * mix(expose, 1.0, glow);
+    // A quiet point that is an answer, or under the pointer, is not quiet.
+    vAlpha *= mix(1.0, 0.55, hushed * (1.0 - glow));
   }
 `;
 
@@ -261,6 +270,9 @@ export class Cloud {
   private readonly dust: THREE.Points;
   private readonly edges: THREE.LineSegments;
   private readonly glow: THREE.BufferAttribute;
+  /** 1 for each particle that is background in the current arrangement. */
+  private readonly quietMarks: THREE.BufferAttribute;
+  private quietCount = 0;
   private readonly textures: THREE.Texture[] = [];
   private readonly renderer: THREE.WebGLRenderer;
   private readonly rank: Float32Array;
@@ -298,6 +310,10 @@ export class Cloud {
   private ties = 0;
   private tiesFrom = 0;
   private tiesTo = 0;
+  /** 0 where every particle counts the same, 1 in an arrangement with a quiet part. */
+  private quiet = 0;
+  private quietFrom = 0;
+  private quietTo = 0;
   /** How many of the links drawn join two different projects. */
   readonly crossLinks: number;
   private exposeFrom = 1;
@@ -434,6 +450,9 @@ export class Cloud {
     this.glow = new THREE.BufferAttribute(new Float32Array(n), 1);
     this.glow.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('aGlow', this.glow);
+    this.quietMarks = new THREE.BufferAttribute(new Float32Array(n), 1);
+    this.quietMarks.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('aQuiet', this.quietMarks);
 
     const lens = { uFocusDist: { value: 4 }, uAperture: { value: 0 } };
     const shared = () => ({
@@ -450,7 +469,7 @@ export class Cloud {
     const additive = { transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending } as const;
 
     this.pointMaterial = new THREE.ShaderMaterial({
-      uniforms: { ...shared(), uHover: { value: -1 }, uSelected: { value: -1 }, uFlat: { value: 0 }, uFlatExpose: { value: 1 }, uFlatSize: { value: 1 } },
+      uniforms: { ...shared(), uHover: { value: -1 }, uSelected: { value: -1 }, uFlat: { value: 0 }, uFlatExpose: { value: 1 }, uFlatSize: { value: 1 }, uQuiet: { value: 0 }, uLoud: { value: 1 }, uLoudExpose: { value: 1 } },
       vertexShader: POINT_VERT,
       fragmentShader: POINT_FRAG,
       ...additive,
@@ -666,9 +685,11 @@ export class Cloud {
    * `targets` holds n * 3 numbers. `seconds` is how long the glide takes; 0 jumps. `pitch` is the
    * gap between neighbouring points when the new arrangement is rows and columns; leave it out
    * or pass 0 for a shape that is a cloud, which is drawn as the map is. `ties` draws the links
-   * that join two different projects, and no others.
+   * that join two different projects, and no others. `quiet` marks the particles that are
+   * background in the new arrangement (1) and so drawn fainter, and `loud` is how many times
+   * further apart than `pitch` the others are spaced, which is how much larger they are drawn.
    */
-  setArrangement(targets: Float32Array | null, opts: { seconds?: number; pitch?: number; ties?: boolean } = {}): void {
+  setArrangement(targets: Float32Array | null, opts: { seconds?: number; pitch?: number; ties?: boolean; quiet?: Uint8Array; loud?: number } = {}): void {
     if (targets) {
       for (let i = 0; i < this.n; i++) {
         this.targetData[i * 4] = targets[i * 3] ?? 0;
@@ -691,6 +712,17 @@ export class Cloud {
     this.apartTo = targets ? 1 : 0;
     this.tiesFrom = this.ties;
     this.tiesTo = targets !== null && opts.ties === true ? 1 : 0;
+    const quiet = targets !== null ? opts.quiet : undefined;
+    this.quietFrom = this.quiet;
+    this.quietTo = quiet ? 1 : 0;
+    if (quiet) {
+      // Leaving such an arrangement, the marks stay as they were while it fades: only the next one replaces them.
+      const marks = this.quietMarks.array as Float32Array;
+      let count = 0;
+      for (let i = 0; i < this.n; i++) count += marks[i] = quiet[i] ? 1 : 0;
+      this.quietMarks.needsUpdate = true;
+      this.quietCount = count;
+    }
     this.exposeFrom = this.pointMaterial.uniforms.uFlatExpose!.value as number;
     this.sizeFrom = this.pointMaterial.uniforms.uFlatSize!.value as number;
     if (grid) {
@@ -698,6 +730,14 @@ export class Cloud {
       this.sizeTo = Math.min(3, Math.max(0.75, fill));
       // Where the points could not shrink to fit, they overlap: take the light out by the area they share.
       this.exposeTo = 0.9 * Math.min(1, Math.max(0.25, (fill / this.sizeTo) ** 2));
+      if (quiet) {
+        // The points that are not background stand `loud` gaps apart: size and light them for that
+        // gap by the same rule, as multiples of what the background gets.
+        const wide = fill * Math.min(8, Math.max(1, opts.loud ?? 1));
+        const size = Math.min(3, Math.max(0.75, wide));
+        this.pointMaterial.uniforms.uLoud!.value = size / this.sizeTo;
+        this.pointMaterial.uniforms.uLoudExpose!.value = (0.9 * Math.min(1, Math.max(0.25, (wide / size) ** 2))) / this.exposeTo;
+      }
     } else {
       this.exposeTo = this.exposeFrom;
       this.sizeTo = this.sizeFrom;
@@ -737,6 +777,16 @@ export class Cloud {
   /** How strongly the links that join two projects are being drawn: 1 in the ties arrangement, 0 anywhere else. */
   get tiesShown(): number {
     return this.edgeMaterial.uniforms.uTies!.value as number;
+  }
+
+  /** How far the quiet part of an arrangement has been turned down: 1 where there is one, 0 anywhere else. */
+  get quietShown(): number {
+    return this.pointMaterial.uniforms.uQuiet!.value as number;
+  }
+
+  /** How many particles the last arrangement with a quiet part marked as background. */
+  get quietParticles(): number {
+    return this.quietCount;
   }
 
   /** The particle that is selected, or -1. */
@@ -810,6 +860,7 @@ export class Cloud {
       this.flat = this.flatFrom + (this.flatTo - this.flatFrom) * this.glideT;
       this.apart = this.apartFrom + (this.apartTo - this.apartFrom) * this.glideT;
       this.ties = this.tiesFrom + (this.tiesTo - this.tiesFrom) * this.glideT;
+      this.quiet = this.quietFrom + (this.quietTo - this.quietFrom) * this.glideT;
       this.pointMaterial.uniforms.uFlatExpose!.value = this.exposeFrom + (this.exposeTo - this.exposeFrom) * this.glideT;
       this.pointMaterial.uniforms.uFlatSize!.value = this.sizeFrom + (this.sizeTo - this.sizeFrom) * this.glideT;
       if (this.glideT >= 1) {
@@ -836,6 +887,7 @@ export class Cloud {
     this.pointMaterial.uniforms.uTime!.value = time;
     this.dustMaterial.uniforms.uTime!.value = time;
     this.pointMaterial.uniforms.uFlat!.value = this.flat;
+    this.pointMaterial.uniforms.uQuiet!.value = this.quiet;
     const layer = this.layer;
     this.dustMaterial.uniforms.uLayer!.value = layer;
     this.edgeMaterial.uniforms.uLayer!.value = layer;

@@ -12,11 +12,14 @@
  */
 
 /** Every arrangement the viewer offers, in the order of its tabs and of the keys 1 to 9. */
-export const ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'around', 'clock', 'strata', 'ties'] as const;
+export const ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'around', 'clock', 'strata', 'ties', 'echoes'] as const;
 export type ArrangeName = (typeof ARRANGE)[number];
 
-/** The ones that can be remembered or asked for in the address: they need nothing selected. */
-export const SAVED_ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'clock', 'strata', 'ties'] as const;
+/**
+ * The ones that can be remembered or asked for in the address: they need nothing selected. Echoes
+ * needs the list of what is repeated, which the page can ask for by itself, so it is one of them.
+ */
+export const SAVED_ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'clock', 'strata', 'ties', 'echoes'] as const;
 export type SavedArrange = (typeof SAVED_ARRANGE)[number];
 
 export function isArrange(value: unknown): value is ArrangeName {
@@ -31,12 +34,17 @@ export function isSavedArrange(value: unknown): value is SavedArrange {
 export interface Mark {
   text: string;
   at: [x: number, y: number, z: number];
-  /** A name can be clicked (it stands for a project); a tick is a quiet scale label. */
-  kind: 'name' | 'tick';
+  /**
+   * A name can be clicked (it stands for a project); a tick is a quiet scale label; a row is the
+   * number of one row of the picture, and can be clicked to read what the row stands for.
+   */
+  kind: 'name' | 'tick' | 'row';
   /** Which side of the text sits on the point. */
   anchor: 'start' | 'middle' | 'end';
   /** For a name: the project it stands for, or null when it stands for several. */
   project?: number | null;
+  /** For a row: which of the listed things it stands for, counted from 0. */
+  pick?: number;
   /** A quiet figure shown after the text, such as a count. */
   note?: string;
   /** How much the mark stands for. Where two marks would overlap, the heavier one is the one shown. */
@@ -73,6 +81,13 @@ export interface Arrangement {
   view?: { theta?: number; phi?: number };
   /** True to draw the links between near neighbours that join two different projects. */
   ties?: boolean;
+  /**
+   * One number per particle: 1 for a particle that is background here, 0 for one the picture is
+   * about. The background is drawn fainter. Left out when every particle counts the same.
+   */
+  quiet?: Uint8Array;
+  /** How many times larger than `pitch` the gap is between the particles that are not quiet. */
+  loud?: number;
   /**
    * For rows and columns: the gap between neighbouring points, which sets how large and how
    * bright each one is drawn. Zero for a shape that is a cloud, not a grid; it is drawn as the
@@ -1303,8 +1318,195 @@ export function arrangeTies(input: ArrangeInput, aspect: number, lettering?: Let
   return { targets, box, pitch, faceOn: true, ties: true, marks, lines: Float32Array.from(lines) };
 }
 
-/** One line under the tabs saying what the current arrangement shows. */
-export function arrangeNote(name: ArrangeName, input: ArrangeInput): string {
+// ---- echoes -----------------------------------------------------------------------------------
+
+/** One thing that was said again and again: the particles it was said in. */
+export interface EchoGroup {
+  particles: ArrayLike<number>;
+}
+
+/** How many repeated things get a row of their own. */
+export const ECHO_ROWS = 12;
+
+export interface EchoRows {
+  /** The row each particle is in, counted from the top, or -1 for one that is in no row. */
+  rowOf: Int32Array;
+  /** Which group each row stands for. */
+  groups: number[];
+  /** How many particles each row holds. */
+  counts: number[];
+  /** How many particles are in no row. */
+  rest: number;
+}
+
+/**
+ * Shares the particles out between the rows. Groups are taken in the order given, and each gets a
+ * row until there are `rows` of them. A particle that two groups name goes to the first of them,
+ * because a particle can only be in one place. A group left with nothing by that gets no row.
+ */
+export function echoRows(n: number, groups: readonly EchoGroup[], rows = ECHO_ROWS): EchoRows {
+  const rowOf = new Int32Array(n).fill(-1);
+  const shown: number[] = [];
+  const counts: number[] = [];
+  let placed = 0;
+  for (let g = 0; g < groups.length && shown.length < rows; g++) {
+    const { particles } = groups[g]!;
+    let count = 0;
+    for (let k = 0; k < particles.length; k++) {
+      const p = particles[k]!;
+      if (!Number.isInteger(p) || p < 0 || p >= n || rowOf[p] !== -1) continue;
+      rowOf[p] = shown.length;
+      count++;
+    }
+    if (count === 0) continue;
+    shown.push(g);
+    counts.push(count);
+    placed += count;
+  }
+  return { rowOf, groups: shown, counts, rest: n - placed };
+}
+
+/**
+ * How the height is shared out: the rows get `rows` of it between them but no row more than
+ * `row`, and the strip gets what is left. `step` is the gap between a row's points where there is
+ * room for it, whatever the strip's is, and `loud` is the most that gap may be of the strip's.
+ */
+export const ECHO = { rows: 0.72, row: 0.14, step: 0.03, loud: 4 } as const;
+
+/**
+ * When each repeated thing came back: one row for each, with time running left to right on the
+ * same weekly bars as the timeline. Every other chunk is in one strip along the bottom, so a row
+ * can be read against how busy that week was.
+ *
+ * The rows hold a few dozen points and the strip holds thousands, so they are not drawn alike. A
+ * row's points are larger and spaced to match, and the strip is marked quiet, which draws it
+ * fainter. The marks are numbers and counts only: what a row repeats is text, and text is shown
+ * in the panel a row's number opens, never on the picture.
+ */
+export function arrangeEchoes(input: ArrangeInput, aspect: number, groups: readonly EchoGroup[], lettering?: Lettering, rows = ECHO_ROWS): Arrangement {
+  const { n, ts } = input;
+  const box = boxFor(aspect);
+  const { halfW, halfH } = box;
+  const width = 2 * halfW;
+  const height = 2 * halfH;
+  const placed = echoRows(n, groups, rows);
+  const shown = placed.groups.length;
+  const label = (row: number) => `#${placed.groups[row]! + 1}`;
+  const figure = (count: number) => count.toLocaleString('en-US');
+
+  // Room on the left for the rows' numbers, which are drawn at one size whatever the window's.
+  const type = lettering ?? { letter: 0.03, pad: 0.07 };
+  let numberLetters = 0;
+  let countLetters = 0;
+  for (let r = 0; r < shown; r++) {
+    numberLetters = Math.max(numberLetters, label(r).length);
+    countLetters = Math.max(countLetters, figure(placed.counts[r]!).length);
+  }
+  const plain = shown ? numberLetters * type.letter + type.pad : 0;
+  const counted = shown ? (numberLetters + countLetters) * type.letter + type.pad : 0;
+  // Where the numbers and their counts would take too much of a narrow picture, the counts go.
+  const withCounts = counted <= 0.18 * width;
+  const gutter = Math.min(0.3 * width, withCounts ? counted : plain);
+  const left = -halfW + gutter;
+
+  const axis = timeBins(ts);
+  const binW = (halfW - left) / axis.bins;
+  const usable = binW * 0.84; // the rest is the gap between bars
+  const tickBand = 0.06 * height; // room under the strip for the dates
+  const open = height - tickBand;
+  const rowH = shown ? Math.min((ECHO.rows * open) / shown, ECHO.row * open) : 0;
+  // Between the last row and the strip: a line of room, where the strip is named.
+  const gap = shown ? Math.max(0.05 * open, 3 * type.letter) : 0;
+  const stripH = Math.max(0.1 * open, open - shown * rowH - gap);
+  const stripRoom = stripH * 0.92;
+  const rowRoom = rowH * 0.74;
+
+  const stripCount = new Uint32Array(axis.bins);
+  const rowCount = new Uint32Array(Math.max(1, shown) * axis.bins);
+  let stripPeak = 0;
+  let rowPeak = 0;
+  for (let i = 0; i < n; i++) {
+    const bin = binOf(ts[i]!, axis);
+    const row = placed.rowOf[i]!;
+    if (row < 0) stripPeak = Math.max(stripPeak, ++stripCount[bin]!);
+    else rowPeak = Math.max(rowPeak, ++rowCount[row * axis.bins + bin]!);
+  }
+
+  // One spacing for the strip, so the area of a bar is its count: of every width in dots that
+  // lets the fullest bar fit, the one that leaves the dots largest. A row's fullest bar must fit
+  // its row at that spacing too.
+  let pitch = 0;
+  let cols = 1;
+  for (let c = 1; c <= 64; c++) {
+    const fits = Math.min(0.05, usable / c, stripRoom / Math.max(1, Math.ceil(stripPeak / c)), shown ? rowRoom / Math.max(1, Math.ceil(rowPeak / c)) : Infinity);
+    if (fits > pitch) {
+      pitch = fits;
+      cols = c;
+    }
+  }
+  // The rows are sparse, so their points get a gap of their own: the same on any history, however
+  // crowded its strip is, and smaller only where a row's fullest bar would not fit otherwise.
+  let loud = 1;
+  let rowCols = cols;
+  for (let l = Math.min(ECHO.loud, ECHO.step / pitch); l > 1 && shown > 0; l -= 0.1) {
+    const across = Math.max(1, Math.floor(usable / (l * pitch) + 1e-9));
+    if (Math.ceil(rowPeak / across) * l * pitch > rowRoom) continue;
+    loud = l;
+    rowCols = across;
+    break;
+  }
+  const step = loud * pitch;
+
+  const stripFloor = -halfH + tickBand;
+  /** The line a row's points stand on. Row 0 is the top one. */
+  const baseline = (row: number) => halfH - (row + 1) * rowH + 0.14 * rowH;
+  const targets = new Float32Array(n * 3);
+  const quiet = new Uint8Array(n);
+  stripCount.fill(0);
+  rowCount.fill(0);
+  for (let i = 0; i < n; i++) {
+    const bin = binOf(ts[i]!, axis);
+    const row = placed.rowOf[i]!;
+    const x0 = left + bin * binW;
+    if (row < 0) {
+      const k = stripCount[bin]!++;
+      quiet[i] = shown ? 1 : 0;
+      targets[i * 3] = x0 + (binW - cols * pitch) / 2 + ((k % cols) + 0.5) * pitch;
+      targets[i * 3 + 1] = stripFloor + (Math.floor(k / cols) + 0.5) * pitch;
+    } else {
+      const k = rowCount[row * axis.bins + bin]!++;
+      targets[i * 3] = x0 + (binW - rowCols * step) / 2 + ((k % rowCols) + 0.5) * step;
+      targets[i * 3 + 1] = baseline(row) + (Math.floor(k / rowCols) + 0.5) * step;
+    }
+  }
+
+  const marks: Mark[] = [];
+  const lines: number[] = [];
+  for (let r = 0; r < shown; r++) {
+    const count = placed.counts[r]!;
+    // Level with the row's first line of points.
+    marks.push({ text: label(r), ...(withCounts ? { note: figure(count) } : {}), at: [-halfW, baseline(r) + step / 2, 0], kind: 'row', anchor: 'start', pick: placed.groups[r]!, weight: count });
+    lines.push(left, baseline(r), 0, halfW, baseline(r), 0);
+  }
+  if (shown) marks.push({ text: 'everything else', note: figure(placed.rest), at: [left, stripFloor + stripH + gap / 2, 0], kind: 'tick', anchor: 'start' });
+  lines.push(left, stripFloor, 0, halfW, stripFloor, 0);
+  const span = axis.bins * axis.binSeconds;
+  for (const tick of calendarTicks(axis.t0, axis.t0 + span)) {
+    const x = left + ((tick.t - axis.t0) / span) * (halfW - left);
+    marks.push({ text: tick.text, at: [x, -halfH + tickBand * 0.4, 0], kind: 'tick', anchor: 'middle' });
+    lines.push(x, stripFloor, 0, x, halfH, 0);
+  }
+
+  return { targets, box, pitch, faceOn: true, marks, lines: Float32Array.from(lines), ...(shown ? { quiet, loud } : {}) };
+}
+
+/** One line under the tabs saying what the current arrangement shows. `echoes` is what the echoes view was built from. */
+export function arrangeNote(name: ArrangeName, input: ArrangeInput, echoes?: readonly EchoGroup[]): string {
+  if (name === 'echoes') {
+    const { groups, rest } = echoRows(input.n, echoes ?? []);
+    const things = groups.length === 1 ? 'the thing you repeat most' : `each of the ${groups.length} things you repeat most`;
+    return `one row for ${things}, by date, left to right. Click a row's number to read it. Below: the other ${rest.toLocaleString('en-US')} chunks.`;
+  }
   if (name === 'ties') {
     const { links, cross } = projectTies(input);
     return `one arc per project, sized by its chunks. A line is a link between near neighbours that joins two projects: ${cross.toLocaleString('en-US')} of ${links.toLocaleString('en-US')}. By each name: the share of its links that leave it.`;

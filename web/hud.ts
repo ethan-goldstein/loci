@@ -396,12 +396,13 @@ export class Hud {
     }
     el('repeats-stats').textContent = `${view.groups} things said in ${view.minSessions}+ sessions on 2+ days · ${((view.share ?? 0) * 100).toFixed(1)}% of what you typed`;
     const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-    for (const item of view.items) {
+    for (const [index, item] of view.items.entries()) {
       const li = make('li');
       const b = make('button');
       b.type = 'button';
       const meta = make('div', 'hit-meta');
-      meta.append(make('span', `kind kind-${item.kind}`, item.kind), make('span', undefined, `${item.occurrences}× · ${item.sessions} sessions · ${item.projects.length} project${item.projects.length === 1 ? '' : 's'} · ${day(item.first)} to ${day(item.last)}`));
+      // The number is the one its row carries in the echoes arrangement.
+      meta.append(make('span', 'ordinal', `#${index + 1}`), make('span', `kind kind-${item.kind}`, item.kind), make('span', undefined, `${item.occurrences}× · ${item.sessions} sessions · ${item.projects.length} project${item.projects.length === 1 ? '' : 's'} · ${day(item.first)} to ${day(item.last)}`));
       b.append(meta, make('div', 'hit-text', item.text));
       b.title = item.variants.length ? `Also phrased as: ${item.variants.join(' | ')}` : '';
       b.addEventListener('click', () => {
@@ -413,6 +414,19 @@ export class Hud {
       list.append(li);
     }
     if (view.items.length === 0) list.append(make('li', 'muted', 'Nothing was said in enough separate sessions.'));
+  }
+
+  /**
+   * Chooses one of the listed repeats as if it had been clicked, and brings it into view. Only
+   * the list scrolls: `scrollIntoView` could also move the page, which has nowhere to go.
+   */
+  focusRepeat(index: number): void {
+    const list = el<HTMLOListElement>('repeats-list');
+    const button = list.querySelectorAll<HTMLButtonElement>('li button')[index];
+    if (!button) return;
+    button.click();
+    const top = button.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+    if (top < list.scrollTop || top + button.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = Math.max(0, top - 8);
   }
 
   hideRepeats(): void {

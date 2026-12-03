@@ -281,6 +281,23 @@ test('arrange by: every arrangement is laid out in the page, with no server', as
   await expect(page.locator('#arrange-note')).toContainText(/[\d,]+ of 24,000/);
   await expect(page.locator('#marks button.mark-name')).toHaveCount(6);
   await expect(page.locator('#marks .mark-note').first()).toHaveText(/^\d+% out$/);
+  // A row for each thing that keeps being said, from the list that came with the page. A row's
+  // number opens that list on its thing.
+  await expect(page.locator('#arrange-modes button[data-arrange="echoes"]')).toHaveAttribute('aria-disabled', 'false');
+  await page.keyboard.press('9');
+  await expect(canvas).toHaveAttribute('data-arrange', 'echoes');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#arrange-note')).toContainText(/each of the \d+ things you repeat most/);
+  const rows = page.locator('#marks button.mark-row');
+  expect(await rows.count()).toBeGreaterThanOrEqual(3);
+  await expect(rows.first()).toHaveText(/^#1[\d,]+$/);
+  await rows.nth(1).click();
+  await expect(page.locator('#repeats')).toBeVisible();
+  await expect(page.locator('#repeats-list li button').nth(1)).toHaveAttribute('aria-current', 'true');
+  await expect(rows.nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(canvas).toHaveAttribute('data-arrange', 'echoes');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#repeats')).toBeHidden();
   await page.keyboard.press('1');
   await expect(canvas).toHaveAttribute('data-arrange', 'map');
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
@@ -357,6 +374,23 @@ test('fits a phone screen', async ({ page }) => {
   await expect.poll(async () => page.locator('#marks button.mark-name').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBe(6);
   await expect(page.locator('#marks .mark-note')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  // The rows keep their numbers on a phone and give up their counts to make room: every number is on screen.
+  await page.locator('#arrange-modes button[data-arrange="echoes"]').click();
+  await expect(page.locator(stage)).toHaveAttribute('data-arrange', 'echoes');
+  await expect(page.locator(stage)).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  const rowCount = await page.locator('#marks button.mark-row').count();
+  expect(rowCount).toBeGreaterThanOrEqual(3);
+  await expect.poll(async () => page.locator('#marks button.mark-row').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBe(rowCount);
+  await expect(page.locator('#marks button.mark-row .mark-note')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  // A row's number opens the list under the picture, which is laid out again in the room above it.
+  await page.locator('#marks button.mark-row').first().click();
+  await expect(page.locator('#repeats')).toBeVisible();
+  await expect(page.locator(stage)).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  const list = await page.locator('#repeats').boundingBox();
+  await expect.poll(async () => page.locator('#marks button.mark-row[aria-pressed="true"]').evaluate((e) => e.getBoundingClientRect().bottom), { timeout: 20_000 }).toBeLessThan(list!.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.locator('#repeats-close').click();
 
   await page.locator('#q').fill('satellite orbit');
   await page.locator('#q').press('Enter');

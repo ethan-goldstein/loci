@@ -12,7 +12,8 @@ import type { Mark } from './arrange.ts';
  * particles they belong to.
  *
  * A name stands for a project and can be clicked to show only that project. Project names come
- * from the person's own folders, so they are written with `textContent`, never as markup.
+ * from the person's own folders, so they are written with `textContent`, never as markup. A row's
+ * number can be clicked too: it stands for one of a list of things, and asks for that one.
  */
 
 const LINE_VERT = /* glsl */ `void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
@@ -41,6 +42,7 @@ export class Marks {
   readonly group = new THREE.Group();
   private readonly root: HTMLElement;
   private readonly onProject: (project: number) => void;
+  private readonly onPick: (pick: number) => void;
   private readonly material: THREE.ShaderMaterial;
   private readonly lines: THREE.LineSegments;
   private readonly projected = new THREE.Vector3();
@@ -48,13 +50,15 @@ export class Marks {
   /** The entries in the order they claim their room: see `claimOrder`. */
   private claims: Entry[] = [];
   private focus: number | null = null;
+  private picked: number | null = null;
   /** Seconds still to wait before the marks appear, so they arrive with the particles and not before. */
   private wait = 0;
   private strength = 0;
 
-  constructor(root: HTMLElement, onProject: (project: number) => void) {
+  constructor(root: HTMLElement, onProject: (project: number) => void, onPick: (pick: number) => void = () => {}) {
     this.root = root;
     this.onProject = onProject;
+    this.onPick = onPick;
     this.material = new THREE.ShaderMaterial({
       uniforms: { uOpacity: { value: 0 } },
       vertexShader: LINE_VERT,
@@ -103,6 +107,14 @@ export class Marks {
         button.setAttribute('aria-pressed', String(this.focus === project));
         button.addEventListener('click', () => this.onProject(project));
         el = button;
+      } else if (mark.kind === 'row' && mark.pick !== undefined) {
+        const pick = mark.pick;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.title = 'Read what this row repeats';
+        button.setAttribute('aria-pressed', String(this.picked === pick));
+        button.addEventListener('click', () => this.onPick(pick));
+        el = button;
       } else el = document.createElement('span');
       el.className = `mark mark-${mark.kind}${mark.leftover ? ' leftover' : ''}`;
       el.dataset.anchor = mark.anchor;
@@ -121,13 +133,28 @@ export class Marks {
       e.w = e.el.offsetWidth;
       e.h = e.el.offsetHeight;
     }
-    this.claims = claimOrder(marks).map((i) => this.entries[i]!);
+    this.order();
+  }
+
+  /** Works out who claims room first: see `claimOrder`. The row being read comes before every other mark, so it is never the one left out. */
+  private order(): void {
+    const claims = claimOrder(this.entries.map((e) => e.mark)).map((i) => this.entries[i]!);
+    const read = claims.findIndex((e) => e.mark.kind === 'row' && e.mark.pick === this.picked);
+    if (this.picked !== null && read > 0) claims.unshift(...claims.splice(read, 1));
+    this.claims = claims;
   }
 
   /** Shows which project, if any, is being shown alone. */
   setFocus(project: number | null): void {
     this.focus = project;
     for (const e of this.entries) if (e.mark.kind === 'name' && e.el instanceof HTMLButtonElement) e.el.setAttribute('aria-pressed', String(e.mark.project === project));
+  }
+
+  /** Shows which row, if any, is the one being read. */
+  setPick(pick: number | null): void {
+    this.picked = pick;
+    for (const e of this.entries) if (e.mark.kind === 'row' && e.el instanceof HTMLButtonElement) e.el.setAttribute('aria-pressed', String(e.mark.pick === pick));
+    this.order();
   }
 
   /** Places the marks for this frame. Cheap: a few dozen projections and style writes. */
