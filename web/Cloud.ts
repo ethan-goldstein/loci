@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Corpus } from './api.ts';
+import { LINKS_DRAWN, joinsProjects } from './arrange.ts';
 import { OTHER, SLOTS, SERIES, SPEAKER, hexRgb, timeRgb } from './palette.ts';
 import type { ColorMode, Rgb } from './palette.ts';
 
@@ -42,7 +43,7 @@ import type { ColorMode, Rgb } from './palette.ts';
  * arrangement then holds still, and the map hands the particles back to the forces.
  */
 
-const EDGE_NEIGHBOURS = 4;
+const EDGE_NEIGHBOURS = LINKS_DRAWN;
 
 const QUAD_VERT = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
@@ -202,16 +203,22 @@ const DUST_FRAG = /* glsl */ `
   }
 `;
 
+// A link is drawn two ways. In the map (uTies 0) every link is drawn, faintly, and fainter far
+// away. In the ties arrangement (uTies 1) only the links that join two projects are drawn (aCross),
+// at one strength whatever the distance, and a link belongs to both of the projects it joins.
 const EDGE_VERT = /* glsl */ `
-  attribute vec2 ref; attribute vec3 aColor; attribute float aRank; attribute float aProject;
+  attribute vec2 ref; attribute vec3 aColor; attribute float aRank; attribute float aProject; attribute float aOther; attribute float aCross;
   uniform sampler2D uPos; uniform float uReveal; uniform float uFocus; uniform float uOpacity; uniform float uLayer;
+  uniform float uTies; uniform float uTieOpacity;
   varying vec3 vColor; varying float vAlpha;
   void main() {
     vec4 mv = modelViewMatrix * vec4(texture2D(uPos, ref).xyz, 1.0);
     gl_Position = projectionMatrix * mv;
-    float focus = (uFocus < 0.0 || abs(aProject - uFocus) < 0.5) ? 1.0 : 0.08;
+    bool mine = abs(aProject - uFocus) < 0.5 || (uTies > 0.5 && abs(aOther - uFocus) < 0.5);
+    float focus = (uFocus < 0.0 || mine) ? 1.0 : 0.08;
     vColor = aColor;
-    vAlpha = step(aRank, uReveal) * focus * uOpacity * uLayer * clamp(2.2 / max(0.4, -mv.z), 0.25, 1.6);
+    float asMap = uOpacity * uLayer * clamp(2.2 / max(0.4, -mv.z), 0.25, 1.6);
+    vAlpha = step(aRank, uReveal) * focus * mix(asMap, aCross * uTieOpacity, uTies);
   }
 `;
 
@@ -287,6 +294,12 @@ export class Cloud {
   private apart = 0;
   private apartFrom = 0;
   private apartTo = 0;
+  /** 1 while the arrangement on show draws the links that join two projects, 0 otherwise. */
+  private ties = 0;
+  private tiesFrom = 0;
+  private tiesTo = 0;
+  /** How many of the links drawn join two different projects. */
+  readonly crossLinks: number;
   private exposeFrom = 1;
   private exposeTo = 1;
   private sizeFrom = 1;
@@ -509,27 +522,47 @@ export class Cloud {
     const eRef = new Float32Array(pairs.length * 2);
     const eRank = new Float32Array(pairs.length);
     const eProject = new Float32Array(pairs.length);
+    const eOther = new Float32Array(pairs.length);
+    const eCross = new Float32Array(pairs.length);
     this.edgeOwner = Uint32Array.from(pairs);
+    let cross = 0;
     for (let e = 0; e < pairs.length; e += 2) {
       const a = pairs[e]!;
       const b = pairs[e + 1]!;
       const later = Math.max(rank[a]!, rank[b]!); // an edge appears once both ends exist
+      const joins = joinsProjects(project[a]!, project[b]!, manifest.unsorted);
+      if (joins) cross++;
       for (let v = 0; v < 2; v++) {
         const i = v === 0 ? a : b;
         eRef[(e + v) * 2] = ref[i * 2]!;
         eRef[(e + v) * 2 + 1] = ref[i * 2 + 1]!;
         eRank[e + v] = later;
         eProject[e + v] = project[a]!;
+        eOther[e + v] = project[b]!;
+        eCross[e + v] = joins ? 1 : 0;
       }
     }
+    this.crossLinks = cross;
     const eGeo = new THREE.BufferGeometry();
     eGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pairs.length * 3), 3));
     eGeo.setAttribute('ref', new THREE.BufferAttribute(eRef, 2));
     eGeo.setAttribute('aColor', new THREE.BufferAttribute(new Float32Array(pairs.length * 3), 3));
     eGeo.setAttribute('aRank', new THREE.BufferAttribute(eRank, 1));
     eGeo.setAttribute('aProject', new THREE.BufferAttribute(eProject, 1));
+    eGeo.setAttribute('aOther', new THREE.BufferAttribute(eOther, 1));
+    eGeo.setAttribute('aCross', new THREE.BufferAttribute(eCross, 1));
     this.edgeMaterial = new THREE.ShaderMaterial({
-      uniforms: { uPos: { value: this.rtA.texture }, uReveal: { value: 1 }, uFocus: { value: -1 }, uOpacity: { value: 0.2 }, uLayer: { value: 1 } },
+      uniforms: {
+        uPos: { value: this.rtA.texture },
+        uReveal: { value: 1 },
+        uFocus: { value: -1 },
+        uOpacity: { value: 0.2 },
+        uLayer: { value: 1 },
+        uTies: { value: 0 },
+        // Lines that cross a circle pile up in its middle. The more of them, the fainter each is
+        // drawn, so a few hundred can each be seen and many thousand still do not burn out.
+        uTieOpacity: { value: Math.min(0.55, Math.max(0.035, 9 / Math.sqrt(Math.max(1, cross)))) },
+      },
       vertexShader: EDGE_VERT,
       fragmentShader: EDGE_FRAG,
       ...additive,
@@ -632,9 +665,10 @@ export class Cloud {
    *
    * `targets` holds n * 3 numbers. `seconds` is how long the glide takes; 0 jumps. `pitch` is the
    * gap between neighbouring points when the new arrangement is rows and columns; leave it out
-   * or pass 0 for a shape that is a cloud, which is drawn as the map is.
+   * or pass 0 for a shape that is a cloud, which is drawn as the map is. `ties` draws the links
+   * that join two different projects, and no others.
    */
-  setArrangement(targets: Float32Array | null, opts: { seconds?: number; pitch?: number } = {}): void {
+  setArrangement(targets: Float32Array | null, opts: { seconds?: number; pitch?: number; ties?: boolean } = {}): void {
     if (targets) {
       for (let i = 0; i < this.n; i++) {
         this.targetData[i * 4] = targets[i * 3] ?? 0;
@@ -655,6 +689,8 @@ export class Cloud {
     this.flatTo = grid ? 1 : 0;
     this.apartFrom = this.apart;
     this.apartTo = targets ? 1 : 0;
+    this.tiesFrom = this.ties;
+    this.tiesTo = targets !== null && opts.ties === true ? 1 : 0;
     this.exposeFrom = this.pointMaterial.uniforms.uFlatExpose!.value as number;
     this.sizeFrom = this.pointMaterial.uniforms.uFlatSize!.value as number;
     if (grid) {
@@ -696,6 +732,11 @@ export class Cloud {
 
   set hover(particle: number) {
     this.pointMaterial.uniforms.uHover!.value = particle < 0 ? -1 : this.rankOf(particle);
+  }
+
+  /** How strongly the links that join two projects are being drawn: 1 in the ties arrangement, 0 anywhere else. */
+  get tiesShown(): number {
+    return this.edgeMaterial.uniforms.uTies!.value as number;
   }
 
   /** The particle that is selected, or -1. */
@@ -768,6 +809,7 @@ export class Cloud {
       this.glideDrawn = true;
       this.flat = this.flatFrom + (this.flatTo - this.flatFrom) * this.glideT;
       this.apart = this.apartFrom + (this.apartTo - this.apartFrom) * this.glideT;
+      this.ties = this.tiesFrom + (this.tiesTo - this.tiesFrom) * this.glideT;
       this.pointMaterial.uniforms.uFlatExpose!.value = this.exposeFrom + (this.exposeTo - this.exposeFrom) * this.glideT;
       this.pointMaterial.uniforms.uFlatSize!.value = this.sizeFrom + (this.sizeTo - this.sizeFrom) * this.glideT;
       if (this.glideT >= 1) {
@@ -797,8 +839,12 @@ export class Cloud {
     const layer = this.layer;
     this.dustMaterial.uniforms.uLayer!.value = layer;
     this.edgeMaterial.uniforms.uLayer!.value = layer;
+    // The ties arrive late in a glide and leave early, so they are never drawn between particles
+    // that are still far from their arcs: that would be a tangle, not a picture.
+    const tied = Math.min(1, Math.max(0, (this.ties - 0.7) / 0.3));
+    this.edgeMaterial.uniforms.uTies!.value = tied;
     this.dust.visible = this.dustOn && layer > 0.004;
-    this.edges.visible = layer > 0.004;
+    this.edges.visible = layer > 0.004 || tied > 0.004;
 
     // Picking needs CPU positions. Read often while the particles are moving, rarely once the
     // map settles, and once only for an arrangement that holds still.

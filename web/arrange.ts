@@ -12,11 +12,11 @@
  */
 
 /** Every arrangement the viewer offers, in the order of its tabs and of the keys 1 to 9. */
-export const ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'around', 'clock', 'strata'] as const;
+export const ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'around', 'clock', 'strata', 'ties'] as const;
 export type ArrangeName = (typeof ARRANGE)[number];
 
 /** The ones that can be remembered or asked for in the address: they need nothing selected. */
-export const SAVED_ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'clock', 'strata'] as const;
+export const SAVED_ARRANGE = ['map', 'timeline', 'projects', 'sessions', 'clock', 'strata', 'ties'] as const;
 export type SavedArrange = (typeof SAVED_ARRANGE)[number];
 
 export function isArrange(value: unknown): value is ArrangeName {
@@ -71,6 +71,8 @@ export interface Arrangement {
    * above, so a quarter turn is level with it. The viewer may still turn it as they like.
    */
   view?: { theta?: number; phi?: number };
+  /** True to draw the links between near neighbours that join two different projects. */
+  ties?: boolean;
   /**
    * For rows and columns: the gap between neighbouring points, which sets how large and how
    * bright each one is drawn. Zero for a shape that is a cloud, not a grid; it is drawn as the
@@ -107,6 +109,9 @@ export interface ArrangeInput {
   hourOf?: HourOf;
   /** Whose clock `hourOf` reads, as it is said after "times are in": "UTC", "local time". */
   zone?: string;
+  /** The index's nearest neighbours: `knnWidth` particle numbers per particle, nearest first. Needed to count ties. */
+  knn?: ArrayLike<number>;
+  knnWidth?: number;
 }
 
 /** The box an arrangement fills on a screen whose free area is `aspect` times as wide as tall. */
@@ -1104,8 +1109,206 @@ export function arrangeStrata(input: ArrangeInput, aspect: number): Arrangement 
   return { targets, box: { halfW: radius, halfH, halfD: radius }, view: { phi: STRATA.phi }, pitch: 0, faceOn: false, marks, lines: Float32Array.from(lines) };
 }
 
+// ---- ties -------------------------------------------------------------------------------------
+
+/** How many of each chunk's nearest neighbours in the index are drawn as links, in the map and in ties. */
+export const LINKS_DRAWN = 4;
+
+/** What the links drawn say about the projects. A link runs from a chunk to one of its neighbours. */
+export interface Ties {
+  /** Links drawn from each project's chunks. */
+  total: Uint32Array;
+  /** Of those, the ones that end in another project. */
+  leaving: Uint32Array;
+  /** Links between each pair of projects, both directions together: `between[a * projects + b]`. */
+  between: Uint32Array;
+  /** Every link drawn. */
+  links: number;
+  /** The links that join two different projects. */
+  cross: number;
+}
+
+/**
+ * True when a link from a chunk in project `a` to one in project `b` joins two projects. A chunk
+ * that no project could be proven for is in neither, so a link to or from one says nothing here.
+ */
+export function joinsProjects(a: number, b: number, unsorted: number | undefined): boolean {
+  return a !== b && a !== unsorted && b !== unsorted;
+}
+
+/**
+ * Counts the links drawn: per project, and between each pair. The links are the index's own, the
+ * first `drawn` neighbours of each chunk, so two projects are tied when the index holds a chunk
+ * of one as a near neighbour of a chunk of the other. Nothing here is worked out afresh.
+ */
+export function projectTies(input: ArrangeInput, drawn = LINKS_DRAWN): Ties {
+  const { n, project, knn } = input;
+  const projects = input.projectNames.length;
+  const width = input.knnWidth ?? 0;
+  const ties: Ties = { total: new Uint32Array(projects), leaving: new Uint32Array(projects), between: new Uint32Array(projects * projects), links: 0, cross: 0 };
+  if (!knn || width <= 0) return ties;
+  for (let i = 0; i < n; i++) {
+    const a = project[i]!;
+    for (let j = 0; j < Math.min(drawn, width); j++) {
+      const k = knn[i * width + j]!;
+      if (k === i || !(k < n)) continue; // an empty place in the index's list
+      const b = project[k]!;
+      ties.links++;
+      if (a < projects) ties.total[a] = ties.total[a]! + 1;
+      if (!joinsProjects(a, b, input.unsorted) || a >= projects || b >= projects) continue;
+      ties.cross++;
+      ties.leaving[a] = ties.leaving[a]! + 1;
+      ties.between[a * projects + b] = ties.between[a * projects + b]! + 1;
+      ties.between[b * projects + a] = ties.between[b * projects + a]! + 1;
+    }
+  }
+  return ties;
+}
+
+/**
+ * Shares a circle out as arcs, clockwise from the top, one for every count above zero, with a
+ * gap after each. An arc is as long as its count's share, but never shorter than `least`, so the
+ * smallest can still be seen and pointed at; the larger ones give up the room. Angles in radians.
+ */
+export function ringArcs(counts: ArrayLike<number>, opts: { gap: number; least: number }): { from: Float64Array; to: Float64Array } {
+  const from = new Float64Array(counts.length);
+  const to = new Float64Array(counts.length);
+  const shown = Array.from({ length: counts.length }, (_, p) => p).filter((p) => counts[p]! > 0);
+  if (shown.length === 0) return { from, to };
+  // One arc is the whole circle. Too many to give each its gap: the gaps take half the circle at most.
+  const gap = shown.length === 1 ? 0 : Math.min(opts.gap, Math.PI / shown.length);
+  const room = 2 * Math.PI - gap * shown.length;
+  const least = Math.min(opts.least, room / shown.length);
+  // Those too small for their share get `least`; the rest share what is left, and so on until it holds.
+  const small = new Set<number>();
+  let rest = 0;
+  for (;;) {
+    rest = shown.reduce((sum, p) => (small.has(p) ? sum : sum + counts[p]!), 0);
+    const left = room - least * small.size;
+    const more = shown.filter((p) => !small.has(p) && (counts[p]! / rest) * left < least);
+    if (more.length === 0) break;
+    for (const p of more) small.add(p);
+  }
+  let at = gap / 2;
+  for (const p of shown) {
+    from[p] = at;
+    to[p] = at + (small.has(p) ? least : (counts[p]! / rest) * (room - least * small.size));
+    at = to[p]! + gap;
+  }
+  // The ones with nothing sit, with no length, where the ring ends.
+  for (let p = 0; p < counts.length; p++) if (!(counts[p]! > 0)) from[p] = to[p] = 2 * Math.PI;
+  return { from, to };
+}
+
+/**
+ * The ring: the gap after each arc and the shortest an arc may be, in radians; how thick the band
+ * of chunks is, as a share of the ring's radius; how far out a name written inside it sits; and
+ * the shortest arc, in radians, that gets a name in there.
+ */
+export const RING = { gap: 0.035, least: 0.05, band: 0.16, within: 0.66, named: 0.2 } as const;
+
+/**
+ * Which projects talk about the same things. Every project is an arc of one ring, as long as its
+ * share of the chunks, and its chunks fill the arc in the order they were said. The links the map
+ * draws between near neighbours are drawn here only where they join two different projects, so
+ * they cross the circle: many lines between two arcs means the index keeps finding one project's
+ * chunks next to the other's. By each name is the share of that project's links that leave it.
+ *
+ * `lettering` says how much room names take on this screen. Where a name will not fit outside
+ * the ring, on a narrow screen, it is written just inside it.
+ */
+export function arrangeTies(input: ArrangeInput, aspect: number, lettering?: Lettering): Arrangement {
+  const { n, project, projectNames } = input;
+  const projects = projectNames.length;
+  const box = boxFor(aspect);
+  const type = lettering ?? { letter: 0.03, pad: 0.07 };
+  const count = new Uint32Array(projects);
+  for (let i = 0; i < n; i++) if (project[i]! < projects) count[project[i]!] = count[project[i]!]! + 1;
+  const ties = projectTies(input);
+  const share = (p: number) => (p === input.unsorted || ties.total[p] === 0 ? undefined : `${Math.round((100 * ties.leaving[p]!) / ties.total[p]!)}% out`);
+  const widthOf = (p: number) => (islandName(projectNames, p).length + (share(p)?.length ?? 0) + 1) * type.letter + Math.max(0, type.pad);
+
+  // The ring is as large as the screen's short side allows, less a line of names above and below.
+  // On a wide screen that leaves the names their room at the sides. On a narrow one it does not,
+  // and the ring takes the width anyway: a small ring with its names beside it shows nothing.
+  const line = 3.2 * type.letter;
+  const outer = Math.max(0.3, Math.min(box.halfH - line, box.halfW * 0.93));
+  const inner = outer * (1 - RING.band);
+  const arcs = ringArcs(count, RING);
+
+  // Seats: columns along each arc, rows across the band, as large as lets every project fit its arc.
+  const band = outer - inner;
+  const length = (p: number) => (arcs.to[p]! - arcs.from[p]!) * inner;
+  let around = 0;
+  for (let p = 0; p < projects; p++) around += length(p);
+  let pitch = Math.min(0.03, 0.96 * Math.sqrt((around * band) / Math.max(1, n)));
+  let rows = 1;
+  for (let tries = 0; tries < 400; tries++) {
+    rows = Math.max(1, Math.floor(band / pitch));
+    let fits = true;
+    for (let p = 0; p < projects && fits; p++) fits = Math.ceil(count[p]! / rows) * pitch <= length(p) + 1e-9;
+    if (fits) break;
+    pitch *= 0.97;
+  }
+  const targets = new Float32Array(n * 3);
+  const placed = new Uint32Array(projects);
+  for (let i = 0; i < n; i++) {
+    const p = project[i]!;
+    if (!(p < projects)) continue;
+    const k = placed[p]!;
+    placed[p] = k + 1;
+    const cols = Math.ceil(count[p]! / rows);
+    // Spread along the arc, but a handful of chunks stay together in its middle.
+    const step = Math.min((arcs.to[p]! - arcs.from[p]!) / cols, (2 * pitch) / inner);
+    const angle = (arcs.from[p]! + arcs.to[p]!) / 2 + (Math.floor(k / rows) + 0.5 - cols / 2) * step;
+    const r = inner + ((k % rows) + 0.5) * (band / rows);
+    targets[i * 3] = r * Math.sin(angle);
+    targets[i * 3 + 1] = r * Math.cos(angle);
+  }
+
+  const marks: Mark[] = [];
+  const lines: number[] = [];
+  for (let p = 0; p < projects; p++) {
+    if (count[p] === 0) continue;
+    // A thin line just outside each arc, so even an arc of one chunk can be seen to be there.
+    const pieces = Math.max(1, Math.ceil((arcs.to[p]! - arcs.from[p]!) / 0.06));
+    const edge = outer + 0.5 * pitch + 0.012;
+    for (let k = 0; k < pieces; k++) {
+      const a = arcs.from[p]! + ((arcs.to[p]! - arcs.from[p]!) * k) / pieces;
+      const b = arcs.from[p]! + ((arcs.to[p]! - arcs.from[p]!) * (k + 1)) / pieces;
+      lines.push(edge * Math.sin(a), edge * Math.cos(a), 0, edge * Math.sin(b), edge * Math.cos(b), 0);
+    }
+    const mid = (arcs.from[p]! + arcs.to[p]!) / 2;
+    const side = Math.sin(mid);
+    const width = widthOf(p);
+    const out = edge + 0.035;
+    let at: [number, number, number] = [out * side, out * Math.cos(mid), 0];
+    let anchor: Mark['anchor'] = side > 0.25 ? 'start' : side < -0.25 ? 'end' : 'middle';
+    let inside = false;
+    if (anchor === 'middle') {
+      // Above or below the ring: centred on its arc, moved along only as far as keeps it on screen.
+      const reach = Math.max(0, box.halfW - width / 2);
+      at = [Math.min(reach, Math.max(-reach, at[0])), at[1] + Math.sign(at[1]) * line * 0.25, 0];
+    } else if (Math.abs(at[0]) + width > box.halfW) {
+      // No room beside the ring: inside it, on the way from the arc to the middle, and the name
+      // alone, because there is little room in there and the lines are what it is for. For the
+      // same reason only the longer arcs are named there.
+      if (arcs.to[p]! - arcs.from[p]! < RING.named) continue;
+      at = [RING.within * inner * side, RING.within * inner * Math.cos(mid), 0];
+      anchor = 'middle';
+      inside = true;
+    }
+    marks.push({ text: islandName(projectNames, p), ...(inside ? {} : { note: share(p) }), at, kind: 'name', anchor, project: p, weight: count[p]!, ...(p === input.unsorted ? { leftover: true } : {}) });
+  }
+  return { targets, box, pitch, faceOn: true, ties: true, marks, lines: Float32Array.from(lines) };
+}
+
 /** One line under the tabs saying what the current arrangement shows. */
 export function arrangeNote(name: ArrangeName, input: ArrangeInput): string {
+  if (name === 'ties') {
+    const { links, cross } = projectTies(input);
+    return `one arc per project, sized by its chunks. A line is a link between near neighbours that joins two projects: ${cross.toLocaleString('en-US')} of ${links.toLocaleString('en-US')}. By each name: the share of its links that leave it.`;
+  }
   if (name === 'strata') return 'the map laid flat, with the date rising through it: oldest at the bottom, newest on top. A column is a topic that kept coming back. Drag to turn it.';
   if (name === 'clock') return `by time of day, round a 24-hour dial with midnight at the top. Further out is a later date. Times are in ${input.zone ?? 'UTC'}.`;
   if (name === 'around') return 'around the selected chunk: the nearer the centre, the more alike. Rings are similarity, where 1 is identical. Each chunk keeps the direction it lies in on the map.';

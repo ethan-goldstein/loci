@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AROUND, ARRANGE, CLOCK, LANES, SAVED_ARRANGE, STRATA, WEEK, arrangeAround, arrangeClock, arrangeStrata, clockDial, clockRadius, utcHour, widestPlane, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, claimOrder, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
+import { AROUND, ARRANGE, CLOCK, LANES, LINKS_DRAWN, RING, SAVED_ARRANGE, STRATA, WEEK, arrangeAround, arrangeClock, arrangeStrata, arrangeTies, clockDial, clockRadius, joinsProjects, projectTies, ringArcs, utcHour, widestPlane, aroundScale, arrangeNote, quietBearing, ringLevels, arrangeProjects, arrangeSessions, arrangeTimeline, binOf, boxFor, calendarTicks, claimOrder, isArrange, isSavedArrange, laneCount, projectIslands, sessionDiscs, shelfPack, timeBins } from '../../web/arrange.ts';
 import type { ArrangeInput, Arrangement } from '../../web/arrange.ts';
 
 const DAY = 24 * 3600;
@@ -1253,7 +1253,269 @@ describe('the strata arrangement', () => {
   });
 });
 
+/** The same history with eight near neighbours for every chunk, most of them in its own project. */
+function linked(input: ArrangeInput, seed = 23): ArrangeInput {
+  const rand = rng(seed);
+  const members = input.projectNames.map((_, p) => Array.from({ length: input.n }, (_, i) => i).filter((i) => input.project[i] === p));
+  const knn = new Uint32Array(input.n * 8);
+  for (let i = 0; i < input.n; i++) {
+    const own = members[input.project[i]!]!;
+    for (let j = 0; j < 8; j++) knn[i * 8 + j] = rand() < 0.85 ? own[Math.floor(rand() * own.length)]! : Math.floor(rand() * input.n);
+  }
+  return { ...input, knn, knnWidth: 8 };
+}
+
+describe('the ties between projects', () => {
+  // Five chunks: two in project a, two in b, one that no project could be proven for.
+  const small: ArrangeInput = {
+    n: 5,
+    ts: Uint32Array.of(1, 2, 3, 4, 5),
+    project: Uint32Array.of(0, 0, 1, 1, 2),
+    projectNames: ['a', 'b', 'loose'],
+    unsorted: 2,
+    knnWidth: 3,
+    // 3 lists itself and 4 lists a chunk that does not exist: empty places, not links.
+    knn: Uint32Array.of(1, 2, 4, 0, 3, 2, 3, 4, 0, 3, 0, 1, 0, 9, 1),
+  };
+
+  it('says a link joins two projects only when both ends have one and they differ', () => {
+    expect(joinsProjects(0, 1, 2)).toBe(true);
+    expect(joinsProjects(1, 1, 2)).toBe(false);
+    expect(joinsProjects(0, 2, 2)).toBe(false);
+    expect(joinsProjects(2, 0, 2)).toBe(false);
+    expect(joinsProjects(0, 2, undefined)).toBe(true); // a store with no unsorted group
+  });
+
+  it('counts the links drawn, per project and between each pair', () => {
+    const two = projectTies(small, 2);
+    expect(two.links).toBe(8);
+    expect(two.cross).toBe(3);
+    expect(Array.from(two.total)).toEqual([4, 3, 1]);
+    expect(Array.from(two.leaving)).toEqual([2, 1, 0]);
+    expect(two.between[0 * 3 + 1]).toBe(3);
+    expect(two.between[1 * 3 + 0]).toBe(3);
+    // Nothing is tied to the chunks without a project, however many links reach them.
+    expect(two.between[0 * 3 + 2]! + two.between[2 * 3 + 0]! + two.between[1 * 3 + 2]! + two.between[2 * 3 + 1]!).toBe(0);
+    const three = projectTies(small, 3);
+    expect(three.links).toBe(13);
+    expect(three.cross).toBe(6);
+    // Asking for more links than the index keeps counts the ones it keeps.
+    expect(projectTies(small, 50).links).toBe(13);
+  });
+
+  it('counts the same links the map draws, and nothing without an index', () => {
+    const input = linked(history(1200, 60, 4));
+    const ties = projectTies(input);
+    expect(ties.links).toBeGreaterThan(1200 * LINKS_DRAWN * 0.98); // all but the few that list themselves
+    expect(ties.links).toBeLessThanOrEqual(1200 * LINKS_DRAWN);
+    expect(ties.cross).toBeGreaterThan(0);
+    expect(ties.cross).toBe(ties.leaving.reduce((a, b) => a + b, 0));
+    expect(ties.links).toBe(ties.total.reduce((a, b) => a + b, 0));
+    expect(ties.cross * 2).toBe(ties.between.reduce((a, b) => a + b, 0));
+    const none = projectTies(history(1200, 60, 4));
+    expect(none.links).toBe(0);
+    expect(none.cross).toBe(0);
+  });
+});
+
+describe('sharing a ring out as arcs', () => {
+  const span = (arcs: { from: Float64Array; to: Float64Array }, p: number) => arcs.to[p]! - arcs.from[p]!;
+
+  it('gives each count its share, clockwise from the top, with a gap after each', () => {
+    const arcs = ringArcs([600, 300, 100], { gap: 0.04, least: 0.05 });
+    const room = 2 * Math.PI - 3 * 0.04;
+    expect(span(arcs, 0)).toBeCloseTo(room * 0.6, 9);
+    expect(span(arcs, 1)).toBeCloseTo(room * 0.3, 9);
+    expect(span(arcs, 2)).toBeCloseTo(room * 0.1, 9);
+    expect(arcs.from[0]).toBeCloseTo(0.02, 9);
+    expect(arcs.from[1]! - arcs.to[0]!).toBeCloseTo(0.04, 9);
+    expect(arcs.from[2]! - arcs.to[1]!).toBeCloseTo(0.04, 9);
+    expect(arcs.to[2]).toBeCloseTo(2 * Math.PI - 0.02, 9);
+  });
+
+  it('never makes an arc shorter than the least, and takes the room from the larger ones in proportion', () => {
+    const arcs = ringArcs([5000, 2500, 3, 1], { gap: 0.04, least: 0.05 });
+    expect(span(arcs, 2)).toBeCloseTo(0.05, 9);
+    expect(span(arcs, 3)).toBeCloseTo(0.05, 9);
+    expect(span(arcs, 0) / span(arcs, 1)).toBeCloseTo(2, 9);
+    expect(span(arcs, 0) + span(arcs, 1) + span(arcs, 2) + span(arcs, 3) + 4 * 0.04).toBeCloseTo(2 * Math.PI, 9);
+    // One that only falls short once the first small ones have taken their room is caught too.
+    const tight = ringArcs([1000, 9, 8, 1, 1, 1, 1, 1, 1], { gap: 0.02, least: 0.6 });
+    for (let p = 0; p < 9; p++) expect(span(tight, p)).toBeGreaterThanOrEqual(0.6 - 1e-9);
+    expect(tight.to[8]).toBeLessThanOrEqual(2 * Math.PI + 1e-9);
+  });
+
+  it('gives nothing to an empty count, the whole ring to an only one, and fits any number', () => {
+    const gappy = ringArcs([10, 0, 10], { gap: 0.04, least: 0.05 });
+    expect(span(gappy, 1)).toBe(0);
+    expect(span(gappy, 0)).toBeCloseTo(span(gappy, 2), 9);
+    expect(span(gappy, 0) * 2 + 0.08).toBeCloseTo(2 * Math.PI, 9);
+    expect(span(ringArcs([7], { gap: 0.04, least: 0.05 }), 0)).toBeCloseTo(2 * Math.PI, 9);
+    expect(Array.from(ringArcs([], { gap: 0.04, least: 0.05 }).from)).toEqual([]);
+    expect(span(ringArcs([0, 0], { gap: 0.04, least: 0.05 }), 0)).toBe(0);
+    // Five hundred projects cannot each have the gap and the least asked for: both give way.
+    const many = ringArcs(Array.from({ length: 500 }, (_, i) => 500 - i), { gap: 0.04, least: 0.05 });
+    for (let p = 0; p < 500; p++) {
+      expect(span(many, p)).toBeGreaterThan(0);
+      if (p > 0) expect(many.from[p]).toBeGreaterThan(many.to[p - 1]!);
+    }
+    expect(many.to[499]).toBeLessThanOrEqual(2 * Math.PI);
+  });
+});
+
+describe('the ties arrangement', () => {
+  const input = linked({ ...history(3000, 120, 5), unsorted: 4 });
+  const lettering = { letter: 0.03, pad: 0.07 };
+  const turn = (x: number, y: number) => (Math.atan2(x, y) + 2 * Math.PI) % (2 * Math.PI);
+  const counts = (of: ArrangeInput) => {
+    const count = new Uint32Array(of.projectNames.length);
+    for (let i = 0; i < of.n; i++) count[of.project[i]!] = count[of.project[i]!]! + 1;
+    return count;
+  };
+
+  it('is flat, finite, inside its box, the same every time, and asks for its lines', () => {
+    const a = arrangeTies(input, 1.6, lettering);
+    expectInsideBox(a, input.n);
+    expect(a.faceOn).toBe(true);
+    expect(a.ties).toBe(true);
+    expect(a.pitch).toBeGreaterThan(0);
+    expect(Array.from(arrangeTies(input, 1.6, lettering).targets)).toEqual(Array.from(a.targets));
+    for (let i = 0; i < input.n; i++) expect(point(a, i)[2]).toBe(0);
+    // No other arrangement asks for them.
+    for (const other of [arrangeTimeline(input, 1.6), arrangeProjects(mapped(input), 1.6), arrangeSessions(input, 1.6), arrangeClock(input, 1.6), arrangeStrata(mapped(input), 1.6)]) expect(other.ties).toBeUndefined();
+  });
+
+  it('keeps every chunk on its own project\'s arc, inside one band, a seat to itself', () => {
+    const a = arrangeTies(input, 1.6, lettering);
+    const arcs = ringArcs(counts(input), RING);
+    let inner = Infinity;
+    let outer = 0;
+    const seats = new Set<string>();
+    for (let i = 0; i < input.n; i++) {
+      const [x, y] = point(a, i);
+      const at = turn(x, y);
+      const p = input.project[i]!;
+      expect(at).toBeGreaterThanOrEqual(arcs.from[p]! - 1e-6);
+      expect(at).toBeLessThanOrEqual(arcs.to[p]! + 1e-6);
+      inner = Math.min(inner, Math.hypot(x, y));
+      outer = Math.max(outer, Math.hypot(x, y));
+      seats.add(`${x.toFixed(5)},${y.toFixed(5)}`);
+    }
+    expect(seats.size).toBe(input.n);
+    // A band, not a disc: thin beside the ring's radius, so the middle is left for the lines.
+    expect(outer - inner).toBeLessThan(outer * RING.band);
+    expect(inner).toBeGreaterThan(outer * 0.8);
+  });
+
+  it('fills an arc in the order things were said, and no two chunks are nearer than a point', () => {
+    const a = arrangeTies(input, 1.6, lettering);
+    const last = new Map<number, number>();
+    for (let i = 0; i < input.n; i++) {
+      const at = turn(point(a, i)[0], point(a, i)[1]);
+      const p = input.project[i]!;
+      if (last.has(p)) expect(at).toBeGreaterThanOrEqual(last.get(p)! - 1e-6);
+      last.set(p, at);
+    }
+    // Neighbours along an arc and across the band are at least a point apart.
+    let nearest = Infinity;
+    for (let i = 0; i < 400; i++) for (let j = i + 1; j < 400; j++) nearest = Math.min(nearest, Math.hypot(point(a, i)[0] - point(a, j)[0], point(a, i)[1] - point(a, j)[1]));
+    expect(nearest).toBeGreaterThanOrEqual(a.pitch * 0.98);
+  });
+
+  it('names every project by its arc with the share of its links that leave it', () => {
+    const a = arrangeTies(input, 1.6, lettering);
+    const ties = projectTies(input);
+    const count = counts(input);
+    const arcs = ringArcs(count, RING);
+    expect(a.marks).toHaveLength(5);
+    for (const m of a.marks) {
+      const p = m.project!;
+      expect(m.kind).toBe('name');
+      expect(m.text).toBe(input.projectNames[p]);
+      expect(m.weight).toBe(count[p]);
+      // Outside the ring on a wide screen, in the direction of the middle of its arc.
+      const [x, y] = [m.at[0], m.at[1]];
+      const mid = (arcs.from[p]! + arcs.to[p]!) / 2;
+      if (m.anchor !== 'middle') expect(Math.abs(turn(x, y) - mid)).toBeLessThan(0.02);
+      expect(Math.hypot(x, y)).toBeGreaterThan(Math.hypot(point(a, 0)[0], point(a, 0)[1]));
+      expect(Math.abs(x)).toBeLessThanOrEqual(a.box.halfW);
+      expect(Math.abs(y)).toBeLessThanOrEqual(a.box.halfH);
+      if (p === 4) {
+        // The chunks no project could be proven for are tied to nothing, and say so by saying nothing.
+        expect(m.leftover).toBe(true);
+        expect(m.note).toBeUndefined();
+      } else expect(m.note).toBe(`${Math.round((100 * ties.leaving[p]!) / ties.total[p]!)}% out`);
+    }
+    expect(ties.leaving[4]).toBe(0);
+  });
+
+  it('writes a name inside the ring, alone, where there is no room beside it', () => {
+    const phone = arrangeTies(input, 0.6, lettering);
+    expectInsideBox(phone, input.n);
+    const ringAt = Math.min(...Array.from({ length: input.n }, (_, i) => Math.hypot(point(phone, i)[0], point(phone, i)[1])));
+    const within = phone.marks.filter((m) => Math.hypot(m.at[0], m.at[1]) < ringAt);
+    expect(within.length).toBeGreaterThan(0);
+    for (const m of within) {
+      expect(m.note).toBeUndefined();
+      expect(m.anchor).toBe('middle');
+    }
+    for (const m of phone.marks) {
+      expect(Math.abs(m.at[0])).toBeLessThanOrEqual(phone.box.halfW);
+      expect(Math.abs(m.at[1])).toBeLessThanOrEqual(phone.box.halfH);
+    }
+    // The ring still takes the width of the screen: it did not shrink to make the room.
+    expect(ringAt).toBeGreaterThan(phone.box.halfW * 0.7);
+    // On a wide screen nothing has to go inside.
+    const wide = arrangeTies(input, 2, lettering);
+    const wideRing = Math.min(...Array.from({ length: input.n }, (_, i) => Math.hypot(point(wide, i)[0], point(wide, i)[1])));
+    for (const m of wide.marks) expect(Math.hypot(m.at[0], m.at[1])).toBeGreaterThan(wideRing);
+  });
+
+  it('handles nothing, one chunk, one project, no index, and more projects than a ring has room to name', () => {
+    expectInsideBox(arrangeTies(linked(history(0, 1, 1)), 1.6, lettering), 0);
+    const one = arrangeTies(linked(history(1, 1, 1)), 1.6);
+    expectInsideBox(one, 1);
+    expect(one.marks).toHaveLength(1);
+    expect(one.marks[0]!.note).toBeUndefined(); // its only link is to itself, which is no link
+    const only = arrangeTies(linked(history(500, 30, 1)), 1.6, lettering);
+    expectInsideBox(only, 500);
+    expect(only.marks[0]!.note).toBe('0% out');
+    // No index to take links from: the ring is still drawn, and nothing is claimed about ties.
+    const bare = arrangeTies(history(500, 30, 3), 1.6, lettering);
+    expectInsideBox(bare, 500);
+    for (const m of bare.marks) expect(m.note).toBeUndefined();
+    const sixty = linked(history(4000, 90, 60));
+    const crowd = arrangeTies(sixty, 0.6, lettering);
+    expectInsideBox(crowd, 4000);
+    expect(new Set(Array.from({ length: 4000 }, (_, i) => `${point(crowd, i)[0].toFixed(5)},${point(crowd, i)[1].toFixed(5)}`)).size).toBe(4000);
+    // On a phone there is no room beside the ring, and inside it only the longer arcs are named:
+    // the largest projects, and the few whose arcs are at the top and bottom, where a name fits outside.
+    const count = counts(sixty);
+    const arcs = ringArcs(count, RING);
+    const named = new Set(crowd.marks.map((m) => m.project));
+    expect(named.has(0)).toBe(true);
+    expect(named.size).toBeGreaterThan(3);
+    expect(named.size).toBeLessThan(30);
+    for (let p = 0; p < 60; p++) {
+      const side = Math.abs(Math.sin((arcs.from[p]! + arcs.to[p]!) / 2));
+      if (count[p]! > 0 && !named.has(p)) {
+        expect(arcs.to[p]! - arcs.from[p]!).toBeLessThan(RING.named);
+        expect(side).toBeGreaterThan(0.25);
+      }
+    }
+    // On a wide screen the same sixty all have a name to claim a place with.
+    expect(arrangeTies(sixty, 2, lettering).marks).toHaveLength(Array.from(count).filter((c) => c > 0).length);
+  });
+});
+
 describe('the line under the tabs', () => {
+  it('counts the links that join projects out of the links drawn', () => {
+    const input = linked(history(1200, 60, 4));
+    const ties = projectTies(input);
+    expect(arrangeNote('ties', input)).toContain(`${ties.cross.toLocaleString('en-US')} of ${ties.links.toLocaleString('en-US')}`);
+    expect(arrangeNote('ties', history(10, 30, 2))).toContain('0 of 0');
+  });
+
   it('says the strata have depth and which way the date runs', () => {
     expect(arrangeNote('strata', history(10, 30, 2))).toMatch(/laid flat.*oldest at the bottom.*turn/);
   });

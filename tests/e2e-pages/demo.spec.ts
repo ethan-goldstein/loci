@@ -274,6 +274,13 @@ test('arrange by: every arrangement is laid out in the page, with no server', as
   await expect
     .poll(async () => ((await canvas.getAttribute('data-sample')) ?? '').split(',').map(Number).filter((_, i) => i % 4 === 2).some((z) => Math.abs(z) > 0.05), { timeout: 30_000 })
     .toBe(true);
+  // Projects round a ring, with the links between them counted from the index the page already has.
+  await page.keyboard.press('8');
+  await expect(canvas).toHaveAttribute('data-arrange', 'ties');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#arrange-note')).toContainText(/[\d,]+ of 24,000/);
+  await expect(page.locator('#marks button.mark-name')).toHaveCount(6);
+  await expect(page.locator('#marks .mark-note').first()).toHaveText(/^\d+% out$/);
   await page.keyboard.press('1');
   await expect(canvas).toHaveAttribute('data-arrange', 'map');
   await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
@@ -342,6 +349,13 @@ test('fits a phone screen', async ({ page }) => {
   const [floorW, stackH] = (await page.locator(stage).getAttribute('data-extent'))!.split(',').map(Number) as [number, number];
   expect(stackH).toBeGreaterThan(floorW * 1.3);
   await expect.poll(async () => page.locator('#marks .mark-tick').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBeGreaterThan(4);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  // The ring takes the width of a phone, so its names are written inside it: all six, on screen.
+  await page.locator('#arrange-modes button[data-arrange="ties"]').click();
+  await expect(page.locator(stage)).toHaveAttribute('data-arrange', 'ties');
+  await expect(page.locator(stage)).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect.poll(async () => page.locator('#marks button.mark-name').evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= 390).length), { timeout: 20_000 }).toBe(6);
+  await expect(page.locator('#marks .mark-note')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
   await page.locator('#q').fill('satellite orbit');

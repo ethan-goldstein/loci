@@ -8,7 +8,7 @@ import '@fontsource-variable/space-grotesk/wght.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
 import { STATIC, checkStore, chunk, loadCorpus, onStoreChanged, profile, repeats, search, similar } from './api.ts';
 import type { Corpus, Mode, ProfileView, RepeatsView, SearchResponse, TraceStep } from './api.ts';
-import { ARRANGE, arrangeAround, arrangeClock, arrangeNote, arrangeProjects, arrangeSessions, arrangeStrata, arrangeTimeline, boxFor, localHour, utcHour } from './arrange.ts';
+import { ARRANGE, arrangeAround, arrangeClock, arrangeNote, arrangeProjects, arrangeSessions, arrangeStrata, arrangeTies, arrangeTimeline, boxFor, localHour, utcHour } from './arrange.ts';
 import type { ArrangeInput, ArrangeName, Arrangement, Lettering } from './arrange.ts';
 import { Cloud } from './Cloud.ts';
 import { Hud } from './hud.ts';
@@ -568,7 +568,7 @@ async function start(): Promise<void> {
     // side) it is built again; otherwise the camera is simply put back where the shape fits.
     const free = freeArea();
     // The islands also leave room for their names, which do not shrink with the window.
-    const resized = arrange === 'projects' && Math.abs(Math.log(free.w / shapeWidth)) > 0.15;
+    const resized = (arrange === 'projects' || arrange === 'ties') && Math.abs(Math.log(free.w / shapeWidth)) > 0.15;
     if (resized || Math.abs(Math.log(free.w / free.h / shapeAspect)) > 0.22) setArrange(arrange, { again: true, remember: false });
     else frameShape(true);
   }).observe(canvas);
@@ -596,6 +596,8 @@ async function start(): Promise<void> {
     // Your own history is read by your own clock. The demo is read by Greenwich's, so it looks the same to everyone.
     hourOf: manifest.demo ? utcHour : localHour,
     zone: manifest.demo ? 'UTC' : 'local time',
+    knn: corpus.knn,
+    knnWidth: manifest.knn,
   };
   /** Works out where every particle goes in an arrangement. Null for the map, which has its own places. */
   /** What "around" is centred on, and how alike that chunk is to every other. Kept so the shape can be rebuilt. */
@@ -643,6 +645,8 @@ async function start(): Promise<void> {
         return arrangeClock(arrangeInput, aspect);
       case 'strata':
         return arrangeStrata(arrangeInput, aspect);
+      case 'ties':
+        return arrangeTies(arrangeInput, aspect, lettering(free));
       default:
         return null; // the map has its own places
     }
@@ -741,7 +745,7 @@ async function start(): Promise<void> {
     arrange = name;
     shape = next;
     fitted = true; // from here on the camera is placed by the arrangement, not by the first settle
-    cloud.setArrangement(next ? next.targets : null, { seconds: instant ? 0 : GLIDE, pitch: next?.pitch });
+    cloud.setArrangement(next ? next.targets : null, { seconds: instant ? 0 : GLIDE, pitch: next?.pitch, ties: next?.ties });
     if (next) {
       shapeAspect = free.w / free.h;
       shapeWidth = free.w;

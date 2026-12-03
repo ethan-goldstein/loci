@@ -523,6 +523,92 @@ test('arrange by: strata, the map laid flat with the date rising through it', as
   expect(errors).toEqual([]);
 });
 
+test('arrange by: ties, projects round a ring, joined where they talk about the same things', async ({ page }) => {
+  test.slow(); // two glides and a page load on a software renderer
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const canvas = page.locator(stage);
+  type Hook = { cloud: { n: number; positions: Float32Array; tiesShown: number; crossLinks: number }; meta: ArrayLike<number> };
+  const tiesShown = () => page.evaluate(() => (window as unknown as { __loci: Hook }).__loci.cloud.tiesShown);
+  // In the map every link is drawn as the map draws it: none is picked out.
+  expect(await tiesShown()).toBe(0);
+
+  await page.keyboard.press('8');
+  await expect(canvas).toHaveAttribute('data-arrange', 'ties');
+  await expect(page.locator(tab('ties'))).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('#arrange-note')).toContainText('one arc per project');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect(page.locator('#labels')).toBeHidden();
+
+  // A flat ring: every particle in one thin band, each project's together on its own arc.
+  const ring = await page.evaluate(() => {
+    const { cloud, meta } = (window as unknown as { __loci: Hook }).__loci;
+    const p = cloud.positions;
+    let inner = Infinity;
+    let outer = 0;
+    let depth = 0;
+    const span = new Map<number, { from: number; to: number }>();
+    for (let i = 0; i < cloud.n; i++) {
+      const r = Math.hypot(p[i * 4]!, p[i * 4 + 1]!);
+      inner = Math.min(inner, r);
+      outer = Math.max(outer, r);
+      depth = Math.max(depth, Math.abs(p[i * 4 + 2]!));
+      const at = (Math.atan2(p[i * 4]!, p[i * 4 + 1]!) + 2 * Math.PI) % (2 * Math.PI);
+      const s = span.get(meta[i * 3 + 1]!) ?? { from: Infinity, to: -Infinity };
+      s.from = Math.min(s.from, at);
+      s.to = Math.max(s.to, at);
+      span.set(meta[i * 3 + 1]!, s);
+    }
+    const arcs = [...span.entries()].sort((a, b) => a[0] - b[0]).map(([, s]) => s);
+    return { inner, outer, depth, arcs, cross: cloud.crossLinks };
+  });
+  expect(ring.depth).toBeLessThan(1e-3);
+  expect(ring.inner).toBeGreaterThan(ring.outer * 0.8);
+  expect(ring.arcs).toHaveLength(6);
+  // Clockwise from the top, largest project first, and no arc runs into the next.
+  for (let k = 1; k < ring.arcs.length; k++) expect(ring.arcs[k]!.from).toBeGreaterThan(ring.arcs[k - 1]!.to);
+  const [halfW, halfH] = (await canvas.getAttribute('data-extent'))!.split(',').map(Number) as [number, number];
+  expect(ring.outer).toBeLessThanOrEqual(Math.min(halfW, halfH));
+
+  // The links that join two projects are drawn, and the line under the tabs counts the same ones.
+  await expect.poll(tiesShown, { timeout: 20_000 }).toBe(1);
+  expect(ring.cross).toBeGreaterThan(100);
+  await expect(page.locator('#arrange-note')).toContainText(`${ring.cross.toLocaleString('en-US')} of 24,000`);
+
+  // Every project is named beside its arc, with the share of its links that leave it.
+  const names = page.locator('#marks button.mark-name');
+  await expect(names).toHaveCount(6);
+  await expect(page.locator('#marks .mark-note')).toHaveText(Array.from({ length: 6 }, () => /^\d+% out$/));
+  await expect.poll(async () => names.evaluateAll((els) => els.filter((e) => Number(getComputedStyle(e).opacity) > 0.5 && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth).length), { timeout: 20_000 }).toBe(6);
+  // A name shows its project alone, as it does everywhere else.
+  await names.first().click();
+  await expect(names.first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#legend button').first()).toHaveAttribute('aria-pressed', 'true');
+  await names.first().click();
+  await expect(names.first()).toHaveAttribute('aria-pressed', 'false');
+
+  // No other arrangement keeps the lines: not a flat one, and not the map, which gets its own back.
+  await page.keyboard.press('2');
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  expect(await tiesShown()).toBe(0);
+  await page.keyboard.press('8');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  await expect.poll(tiesShown, { timeout: 20_000 }).toBe(1);
+  await page.keyboard.press('1');
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(canvas).toHaveAttribute('data-settled', '1', { timeout: 60_000 });
+  expect(await tiesShown()).toBe(0);
+
+  // Remembered.
+  await page.keyboard.press('8');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(canvas).toHaveAttribute('data-arrange', 'ties');
+  expect(errors).toEqual([]);
+});
+
 test('arrange by: around the selected point, by how alike everything is', async ({ page }) => {
   test.slow(); // two glides and three page loads on a software renderer
   const errors: string[] = [];
