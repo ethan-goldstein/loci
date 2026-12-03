@@ -176,4 +176,15 @@ describe('the story of a history: what the cards say', () => {
     expect(sorted).toEqual(['all', 'week', 'project', 'talk', 'hours', 'ties', 'echoes', 'sure', 'end']);
     expect(never).toEqual(['all', 'week', 'project', 'talk', 'hours', 'ties', 'echoes', 'end']);
   });
+
+  it('ends by saying where its numbers came from, and claims no more than that', () => {
+    const last = (f: ReturnType<typeof storyFacts>) => storyCards(f).at(-1)!.body(f)[0]!;
+    // Sorted and with repeats worked out: two kinds of number were read from what was saved earlier.
+    expect(last(facts)).toBe(
+      'Every number on these cards comes from this history. Most were counted in this page, from the same points you see. The repeats were read from what the repeat finder saved. How sure the sorting is was read from what the sort recorded. None of them is typed in.',
+    );
+    // Never sorted, and nothing worked out about repeats: everything on the cards was counted here.
+    expect(last(storyFacts(small(), { demo: false, repeats: null }))).toBe('Every number on these cards comes from this history. Most were counted in this page, from the same points you see. None of them is typed in.');
+    expect(last(storyFacts(small(), { demo: true, repeats: [] }))).toContain('The repeats were read from what the repeat finder saved.');
+  });
 });

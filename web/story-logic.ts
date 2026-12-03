@@ -284,7 +284,11 @@ export const STORY: StoryCard[] = [
     key: 'end',
     view: 'map',
     title: 'That is the story so far',
-    body: () => ['Every number on these cards was counted in this page, from the same points you see. None of them is typed in.', 'Keys 1 to 9 switch between these views. The row under the chart saves a picture of the one you are looking at, or copies a link to it.'],
+    // Where the numbers came from, said exactly: most are counted here, and two kinds are read from what was saved earlier.
+    body: (f) => [
+      `Every number on these cards comes from this history. Most were counted in this page, from the same points you see.${f.repeats ? ' The repeats were read from what the repeat finder saved.' : ''}${f.sure ? ' How sure the sorting is was read from what the sort recorded.' : ''} None of them is typed in.`,
+      'Keys 1 to 9 switch between these views. The row under the chart saves a picture of the one you are looking at, or copies a link to it.',
+    ],
   },
 ];
 
