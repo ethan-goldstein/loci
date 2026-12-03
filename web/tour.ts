@@ -1,22 +1,35 @@
-import { CARDS, RESULTS_URL } from './tour-logic.ts';
-import type { TourFacts } from './tour-logic.ts';
+import type { Card } from './tour-logic.ts';
 
 /**
- * The guided tour: a column of short cards that scrolls over the map. Each card coming into view
- * changes what the map shows, using the same calls a visitor's own clicks would make.
+ * A deck of short cards that scrolls over the picture. Each card coming into view changes what the
+ * picture shows, using the same calls a visitor's own clicks would make. The page has two decks:
+ * the guided tour of how the search works, and the story of the history on screen.
  *
  * Scrolling drives it, and nothing depends on scrolling: the next and back buttons, the step
  * dots and the arrow keys do the same thing, Esc and the exit button always leave, and people
  * who ask for reduced motion get each state without the animation.
  */
 
-export interface TourHost {
-  facts: TourFacts;
+export interface Deck<F> {
+  /**
+   * Names the elements the deck lives in (`<name>`, `<name>-scroll`, `<name>-dots` and
+   * `<name>-exit`) and its hooks on the canvas (`data-<name>`, `data-<name>-step`, `data-<name>-done`).
+   */
+  name: 'tour' | 'story';
+  cards: readonly Card<F>[];
+  /** What the button on the last card says. It closes the deck. */
+  finish: string;
+  /** A link under the last card's words. */
+  link?: { text: string; href: string };
+}
+
+export interface TourHost<F> {
+  facts: F;
   /** Called on entering and leaving: clear anything a step lit and put the camera home. */
   reset(): void;
-  /** Called when the tour opens (true) and closes (false), so the map can make room for the cards. */
+  /** Called when the deck opens (true) and closes (false), so the picture can make room for the cards. */
   shown?(open: boolean): void;
-  /** One function per card, in the order of CARDS. Each may add what it learned to `facts`. */
+  /** One function per card, in the order of the deck's cards. Each may add what it learned to `facts`. */
   steps: (() => void | Promise<void>)[];
 }
 
@@ -33,12 +46,18 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return node;
 };
 
-export function setupTour(host: TourHost, canvas: HTMLCanvasElement, reducedMotion: boolean): Tour {
-  const root = document.getElementById('tour') as HTMLElement;
-  const scroller = document.getElementById('tour-scroll') as HTMLElement;
-  const dots = document.getElementById('tour-dots') as HTMLElement;
-  const exit = document.getElementById('tour-exit') as HTMLButtonElement;
-  const count = CARDS.length;
+export function setupTour<F>(deck: Deck<F>, host: TourHost<F>, canvas: HTMLCanvasElement, reducedMotion: boolean): Tour {
+  const { name, cards } = deck;
+  const root = document.getElementById(name) as HTMLElement;
+  const scroller = document.getElementById(`${name}-scroll`) as HTMLElement;
+  const dots = document.getElementById(`${name}-dots`) as HTMLElement;
+  const exit = document.getElementById(`${name}-exit`) as HTMLButtonElement;
+  const count = cards.length;
+  /** Hooks for the tests and for the page's own layout: which deck is open, and where it has got to. */
+  const hook = (part: '' | '-step' | '-done', value: string | null) => {
+    if (value === null) canvas.removeAttribute(`data-${name}${part}`);
+    else canvas.setAttribute(`data-${name}${part}`, value);
+  };
 
   let active = false;
   let current = -1;
@@ -52,7 +71,7 @@ export function setupTour(host: TourHost, canvas: HTMLCanvasElement, reducedMoti
   const sections: HTMLElement[] = [];
   const bodies: HTMLElement[] = [];
   const dotButtons: HTMLButtonElement[] = [];
-  CARDS.forEach((card, i) => {
+  cards.forEach((card, i) => {
     const section = el('section', 'tour-step');
     section.dataset.step = String(i);
     const box = el('div', 'tour-card');
@@ -60,9 +79,9 @@ export function setupTour(host: TourHost, canvas: HTMLCanvasElement, reducedMoti
     const body = el('div', 'tour-body');
     bodies.push(body);
     box.append(body);
-    if (i === count - 1) {
-      const link = el('a', undefined, 'Read the measured results');
-      link.href = RESULTS_URL;
+    if (i === count - 1 && deck.link) {
+      const link = el('a', undefined, deck.link.text);
+      link.href = deck.link.href;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       const p = el('p', 'tour-link');
@@ -74,7 +93,7 @@ export function setupTour(host: TourHost, canvas: HTMLCanvasElement, reducedMoti
     back.type = 'button';
     back.disabled = i === 0;
     back.addEventListener('click', () => go(i - 1));
-    const next = el('button', i === count - 1 ? 'primary' : 'ghost', i === count - 1 ? 'Explore the map' : 'next');
+    const next = el('button', i === count - 1 ? 'primary' : 'ghost', i === count - 1 ? deck.finish : 'next');
     next.type = 'button';
     next.addEventListener('click', () => (i === count - 1 ? close() : go(i + 1)));
     nav.append(back, next);
@@ -93,7 +112,7 @@ export function setupTour(host: TourHost, canvas: HTMLCanvasElement, reducedMoti
 
   const write = (i: number) => {
     const body = bodies[i]!;
-    body.replaceChildren(...CARDS[i]!.body(host.facts).map((line) => el('p', undefined, line)));
+    body.replaceChildren(...cards[i]!.body(host.facts).map((line) => el('p', undefined, line)));
   };
 
   /** Makes step `i` the live one: runs its action, then fills in what the action found. */
@@ -101,8 +120,10 @@ export function setupTour(host: TourHost, canvas: HTMLCanvasElement, reducedMoti
     if (!active || i === current) return;
     current = i;
     const mine = ++token;
-    canvas.dataset.tourStep = String(i);
+    hook('-step', String(i));
     dotButtons.forEach((d, j) => d.setAttribute('aria-current', String(j === i)));
+    // The page frames its picture beside the live card, so it has to be able to find it.
+    sections.forEach((s, j) => s.classList.toggle('live', j === i));
     write(i);
     window.clearTimeout(settle);
     // A fast scroll passes several cards; only the one it rests on does its work.
@@ -117,7 +138,7 @@ export function setupTour(host: TourHost, canvas: HTMLCanvasElement, reducedMoti
           }
           if (mine === token) {
             write(i);
-            canvas.dataset.tourDone = String(i);
+            hook('-done', String(i));
           }
         })();
       },
@@ -168,12 +189,14 @@ export function setupTour(host: TourHost, canvas: HTMLCanvasElement, reducedMoti
       go(current - 1);
     }
   };
-  // Capture, so Esc leaves the tour before the viewer's own Esc handler clears anything else.
+  // Capture, so Esc leaves the deck before the viewer's own Esc handler clears anything else.
   window.addEventListener('keydown', onKey, true);
   exit.addEventListener('click', () => close());
+  hook('', '0');
 
   function open(step = 0): void {
-    if (active) return;
+    // One deck at a time: each borrows the whole picture.
+    if (active || document.body.classList.contains('touring')) return;
     returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     active = true;
     current = -1;
@@ -181,7 +204,7 @@ export function setupTour(host: TourHost, canvas: HTMLCanvasElement, reducedMoti
     document.body.classList.add('touring');
     root.hidden = false;
     host.shown?.(true);
-    canvas.dataset.tour = '1';
+    hook('', '1');
     const start = Math.min(count - 1, Math.max(0, step));
     heading = { step: start, until: performance.now() + 400 };
     scroller.scrollTop = sections[start]!.offsetTop;
@@ -196,10 +219,11 @@ export function setupTour(host: TourHost, canvas: HTMLCanvasElement, reducedMoti
     window.clearTimeout(settle);
     root.hidden = true;
     document.body.classList.remove('touring');
+    for (const s of sections) s.classList.remove('live');
     host.shown?.(false);
-    canvas.dataset.tour = '0';
-    delete canvas.dataset.tourStep;
-    delete canvas.dataset.tourDone;
+    hook('', '0');
+    hook('-step', null);
+    hook('-done', null);
     host.reset();
     returnTo?.focus();
   }

@@ -43,7 +43,8 @@
         <p class="brand-row">
           <span id="demo-badge" class="badge" hidden>demo data</span>
           <button id="about-open" type="button" class="ghost" hidden>about</button>
-          <button id="tour-open" type="button" class="ghost" title="A guided tour of how the search works">how it works</button>
+          <button id="tour-open" type="button" class="ghost" title="A guided tour of how the search works"><span class="when-wide">how it works</span><span class="when-narrow">tour</span></button>
+          <button id="story-open" type="button" class="ghost" title="This history in numbers, one view at a time">story</button>
         </p>
       </header>
       <nav id="arrange" class="panel arrange" aria-label="Ways to arrange the points">
@@ -229,6 +230,14 @@
         <button id="tour-exit" type="button" class="ghost">exit tour</button>
       </div>
       <div id="tour-scroll" class="tour-scroll"></div>
+    </section>
+
+    <section id="story" class="tour" aria-label="The story of this history, in numbers" hidden>
+      <div class="tour-top">
+        <nav id="story-dots" class="tour-dots" aria-label="Story steps"></nav>
+        <button id="story-exit" type="button" class="ghost">exit story</button>
+      </div>
+      <div id="story-scroll" class="tour-scroll"></div>
     </section>
 
     <div id="fatal" class="fatal" hidden></div>

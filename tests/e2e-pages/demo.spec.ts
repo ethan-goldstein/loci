@@ -350,6 +350,16 @@ test('fits a phone screen', async ({ page }) => {
   // Nothing makes the page wider than the screen.
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
+  // The wordmark, the badge and the buttons beside it fit on one line, so nothing below is pushed down.
+  const row = await page.locator('.brand-row > :visible').evaluateAll((els) => els.map((e) => ({ top: Math.round(e.getBoundingClientRect().top + e.getBoundingClientRect().height / 2), right: e.getBoundingClientRect().right })));
+  expect(row).toHaveLength(4);
+  for (const item of row) {
+    expect(Math.abs(item.top - row[0]!.top)).toBeLessThanOrEqual(2);
+    expect(item.right).toBeLessThanOrEqual(390);
+  }
+  await expect(page.locator('#tour-open')).toHaveText('tour', { useInnerText: true });
+  await expect(page.locator('#story-open')).toHaveText('story');
+
   // The ways to arrange the points stay in reach, in one row above the search box.
   const tabs = await page.locator('#arrange-modes').boundingBox();
   const box = await page.locator('#q').boundingBox();
@@ -455,7 +465,7 @@ test('the guided tour walks the real index, by keyboard and by scrolling', async
   await expect(page.locator(stage)).toHaveAttribute('data-tour', '1');
   // During the tour the search bar and the panels step aside.
   await expect(page.locator('#search-form')).toBeHidden();
-  const card = (i: number) => page.locator(`.tour-step[data-step="${i}"] .tour-card`);
+  const card = (i: number) => page.locator(`#tour .tour-step[data-step="${i}"] .tour-card`);
 
   await tourAt(page, 0);
   await expect(card(0)).toContainText('6,000 messages from an invented history');
@@ -484,7 +494,7 @@ test('the guided tour walks the real index, by keyboard and by scrolling', async
   await expect(card(4)).toContainText(/compared \d{2,} messages/);
 
   // Meaning against keywords.
-  await page.locator(`.tour-step[data-step="4"] .tour-nav button`).last().click();
+  await page.locator(`#tour .tour-step[data-step="4"] .tour-nav button`).last().click();
   await tourAt(page, 5);
   await expect(card(5)).toContainText(/\d+ (was|were) found by both, \d+ by meaning only and \d+ by keywords only/);
 
@@ -497,14 +507,14 @@ test('the guided tour walks the real index, by keyboard and by scrolling', async
   // The measured results, with a link to the file they come from.
   await page.keyboard.press('PageDown');
   await tourAt(page, 7);
-  const link = page.locator('.tour-link a');
+  const link = page.locator('#tour .tour-link a');
   await expect(link).toHaveAttribute('href', 'https://github.com/ethan-goldstein/loci/blob/main/RESULTS.md');
   await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
 
   // Back with the keyboard, and to any step with a dot.
   await page.keyboard.press('ArrowUp');
   await tourAt(page, 6);
-  await page.locator('.tour-dot').nth(0).click();
+  await page.locator('#tour .tour-dot').nth(0).click();
   await tourAt(page, 0);
 
   // A real scroll moves through the cards too. Let the move back to the first card come to rest first.
@@ -539,6 +549,18 @@ test('the address can open the tour at a step or run a search, and the welcome p
   await page.locator('#tour-exit').click();
   await expect(page.locator('#tour')).toBeHidden();
 
+  // The story is asked for the same way, and is not covered by the welcome either.
+  await page.goto('./#story=2');
+  await page.reload();
+  await expect(page.locator(stage)).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(page.locator('#intro')).toBeHidden();
+  await expect(page.locator('#story')).toBeVisible();
+  await expect(page.locator('#tour')).toBeHidden();
+  await expect(page.locator(stage)).toHaveAttribute('data-story-done', '2', { timeout: 15_000 });
+  await expect(page.locator(stage)).toHaveAttribute('data-arrange', 'projects');
+  await page.locator('#story-exit').click();
+  await expect(page.locator('#story')).toBeHidden();
+
   await page.goto('./#q=satellite%20orbit');
   await page.reload();
   await expect(page.locator(stage)).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
@@ -564,17 +586,226 @@ test('the tour fits a phone and works with reduced motion', async ({ page }) => 
   await page.locator('#tour-open').click();
   for (let i = 0; i < 8; i++) {
     await tourAt(page, i);
-    const box = await page.locator(`.tour-step[data-step="${i}"] .tour-card`).boundingBox();
+    const box = await page.locator(`#tour .tour-step[data-step="${i}"] .tour-card`).boundingBox();
     expect(box).not.toBeNull();
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(390);
     expect(box!.y).toBeGreaterThanOrEqual(0);
     expect(box!.y + box!.height).toBeLessThanOrEqual(844);
-    if (i < 7) await page.locator(`.tour-step[data-step="${i}"] .tour-nav button`).last().click();
+    if (i < 7) await page.locator(`#tour .tour-step[data-step="${i}"] .tour-nav button`).last().click();
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   // The last card's button ends the tour.
-  await page.locator('.tour-step[data-step="7"] .tour-nav button').last().click();
+  await page.locator('#tour .tour-step[data-step="7"] .tour-nav button').last().click();
   await expect(page.locator('#tour')).toBeHidden();
+  expect(w.errors).toEqual([]);
+});
+
+/** Waits until the story has finished the work of step `i`. */
+async function storyAt(page: Page, i: number): Promise<void> {
+  await expect(page.locator(stage)).toHaveAttribute('data-story-step', String(i));
+  await expect(page.locator(stage)).toHaveAttribute('data-story-done', String(i), { timeout: 15_000 });
+}
+
+test('the story of this history: a view for each card, and every number counted in the page', async ({ page }) => {
+  test.slow(); // eight views, each laid out on a software renderer, and a reload
+  const w = watch(page);
+  await readyPastIntro(page);
+  const canvas = page.locator(stage);
+  // Something for the story to give back: another view, other colours and one project shown alone.
+  await page.keyboard.press('2');
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await page.locator('#color-modes button[data-color="time"]').click();
+  await page.locator('#legend button').nth(1).click();
+  await expect(page.locator('#legend button[aria-pressed="true"]')).toHaveCount(1);
+  const address = () => page.evaluate(() => location.hash);
+  await expect.poll(address).toBe('#view=timeline&color=time&project=1&n=6000');
+
+  await page.locator('#story-open').click();
+  await expect(page.locator('#story')).toBeVisible();
+  await expect(canvas).toHaveAttribute('data-story', '1');
+  // The story has the page to itself: the search bar and the panels step aside, and the tour stays shut.
+  await expect(page.locator('#search-form')).toBeHidden();
+  await expect(page.locator('#tour')).toBeHidden();
+  await expect(canvas).toHaveAttribute('data-tour', '0');
+  // This history was never sorted, so there is no card about how sure the sorting is.
+  await expect(page.locator('#story .tour-step')).toHaveCount(8);
+  const card = (i: number) => page.locator(`#story .tour-step[data-step="${i}"] .tour-card`);
+  /** The whole number a card says where `pattern` has its group, without the thousands commas. */
+  const number = async (i: number, pattern: RegExp) => Number(((await card(i).textContent())?.match(pattern)?.[1] ?? 'none').replace(/,/g, ''));
+  const lit = async () => Number(await canvas.getAttribute('data-story-glow'));
+
+  // Everything, on the map: every project is back, each in its own colour, and nothing is lit.
+  await storyAt(page, 0);
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(canvas).toHaveAttribute('data-color', 'project');
+  await expect(page.locator('#legend button[aria-pressed="true"]')).toHaveCount(0);
+  await expect(card(0)).toContainText('6,000 chunks from 378 conversations in 6 projects, over 264 days: 2026-01-05 to 2026-09-25.');
+  await expect(card(0)).toContainText('invented for the demo');
+  expect(await lit()).toBe(0);
+
+  // The busiest week, on the timeline. As many points are lit as the card counts.
+  await page.keyboard.press('ArrowDown');
+  await storyAt(page, 1);
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  const week = await number(1, /were the busiest: ([\d,]+) chunks/);
+  expect(week).toBeGreaterThan(0);
+  expect(await lit()).toBe(week);
+  expect(await number(1, /A typical week had ([\d,]+)\./)).toBeLessThan(week);
+
+  // The largest project, among the islands. Its island carries the same count under its name.
+  await page.keyboard.press('ArrowDown');
+  await storyAt(page, 2);
+  await expect(canvas).toHaveAttribute('data-arrange', 'projects');
+  await expect(card(2)).toContainText('garden is the largest project: 1,065 chunks, 18% of everything. The three largest hold 52% between them.');
+  await expect(page.locator('#marks .mark-name').filter({ hasText: 'garden' })).toContainText('1,065');
+  expect(await lit()).toBe(0);
+
+  // The longest conversation, among the discs: its chunks are the ones lit.
+  await page.keyboard.press('ArrowDown');
+  await storyAt(page, 3);
+  await expect(canvas).toHaveAttribute('data-arrange', 'sessions');
+  const longest = await number(3, /The longest conversation has ([\d,]+) chunks/);
+  expect(longest).toBeGreaterThan(1);
+  expect(await lit()).toBe(longest);
+
+  // The busiest hour, on the dial: the share the card gives is the share of the points lit.
+  await page.keyboard.press('ArrowDown');
+  await storyAt(page, 4);
+  await expect(canvas).toHaveAttribute('data-arrange', 'clock');
+  await expect(card(4)).toContainText(/starts at \d\d:00 \(UTC\)/);
+  expect(Math.round((100 * (await lit())) / 6000)).toBe(await number(4, /\): (\d+)% of all chunks/));
+
+  // The two projects with the most between them, on the ring.
+  await page.keyboard.press('ArrowDown');
+  await storyAt(page, 5);
+  await expect(canvas).toHaveAttribute('data-arrange', 'ties');
+  await expect(card(5)).toContainText(/\w+ and \w+ are the closest pair: [\d,]+ links/);
+  const pair = await number(5, /closest pair: ([\d,]+) links/);
+  const cross = await number(5, /In all, ([\d,]+) of/);
+  const links = await number(5, /of ([\d,]+) links join/);
+  expect(pair).toBeGreaterThan(0);
+  expect(pair).toBeLessThan(cross);
+  expect(cross).toBeLessThan(links);
+  // Two of six projects are lit: more than one of them, fewer than all.
+  expect(await lit()).toBeGreaterThan(1065);
+  expect(await lit()).toBeLessThan(6000);
+
+  // What keeps coming back, in rows: the top row is lit and marked.
+  await page.keyboard.press('ArrowDown');
+  await storyAt(page, 6);
+  await expect(canvas).toHaveAttribute('data-arrange', 'echoes');
+  await expect(card(6)).toContainText(/\d+ things have been said again and again in separate conversations/);
+  expect(await number(6, /came up in ([\d,]+) conversations/)).toBeGreaterThanOrEqual(3);
+  expect(await lit()).toBeGreaterThanOrEqual(3);
+  const top = page.locator('#marks .mark-row[aria-pressed="true"]');
+  await expect(top).toHaveCount(1);
+  await expect(top).toContainText('#1');
+  const told = (await page.locator('#story .tour-card').allTextContents()).join(' ');
+
+  // The last card is back on the map with nothing lit.
+  await page.keyboard.press('ArrowDown');
+  await storyAt(page, 7);
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  expect(await lit()).toBe(0);
+  await expect(page.locator('#marks .mark-row[aria-pressed="true"]')).toHaveCount(0);
+  // Number keys choose a view when the page is the visitor's own. Here the cards choose.
+  await page.keyboard.press('3');
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  // The address goes on saying what the page showed before the story borrowed it.
+  expect(await address()).toBe('#view=timeline&color=time&project=1&n=6000');
+
+  // A dot goes to any card.
+  await page.locator('#story .tour-dot').nth(1).click();
+  await storyAt(page, 1);
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  expect(await lit()).toBe(week);
+
+  // Esc gives back the view, the colours and the project the story was opened over.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#story')).toBeHidden();
+  await expect(canvas).toHaveAttribute('data-story', '0');
+  await expect(canvas).toHaveAttribute('data-story-glow', '0');
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+  await expect(canvas).toHaveAttribute('data-color', 'time');
+  await expect(page.locator('#legend button').nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#legend button[aria-pressed="true"]')).toHaveCount(1);
+  await expect(page.locator('#search-form')).toBeVisible();
+  expect(await page.evaluate(() => document.elementFromPoint(720, 450)?.closest('#story') === null)).toBe(true);
+  // What the page remembers is the visitor's choice, not a view the story passed through.
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('loci.view') ?? '{}'))).toMatchObject({ arrange: 'timeline', color: 'time' });
+  await expect.poll(address).toBe('#view=timeline&color=time&project=1&n=6000');
+
+  // The cards count what was said and never quote it: none of the repeated things is on any card.
+  await page.locator('#open-repeats').click();
+  await expect(page.locator('#repeats')).toBeVisible();
+  await expect(page.locator('#repeats-list .hit-text').first()).toBeVisible();
+  const repeated = await page.locator('#repeats-list .hit-text').allTextContents();
+  expect(repeated.length).toBeGreaterThanOrEqual(8);
+  for (const text of repeated) expect(told).not.toContain(text.trim().slice(0, 24));
+  await page.keyboard.press('Escape');
+
+  // The address can ask for the story at a card: under an open page, and on one just loading.
+  await page.evaluate(() => {
+    location.hash = '#story=4';
+  });
+  await expect(page.locator('#story')).toBeVisible();
+  await storyAt(page, 4);
+  await expect(canvas).toHaveAttribute('data-arrange', 'clock');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-ready', '1', { timeout: 30_000 });
+  await expect(page.locator('#story')).toBeVisible();
+  await storyAt(page, 4);
+  await expect(canvas).toHaveAttribute('data-arrange', 'clock');
+  await page.locator('#story-exit').click();
+  await expect(page.locator('#story')).toBeHidden();
+  await expect(canvas).toHaveAttribute('data-arrange', 'timeline');
+
+  expect(w.requests.filter((u) => u.includes('/api/'))).toEqual([]);
+  expect(w.errors).toEqual([]);
+});
+
+test('the story fits a phone and works with reduced motion, with each view above its card', async ({ page }) => {
+  test.slow(); // eight views, each laid out on a software renderer
+  const w = watch(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await readyPastIntro(page);
+  const canvas = page.locator(stage);
+  await page.locator('#story-open').click();
+  const views = ['map', 'timeline', 'projects', 'sessions', 'clock', 'ties', 'echoes', 'map'];
+  for (let i = 0; i < views.length; i++) {
+    await storyAt(page, i);
+    await expect(canvas).toHaveAttribute('data-arrange', views[i]!);
+    const box = await page.locator(`#story .tour-step[data-step="${i}"] .tour-card`).boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(844);
+    // The card is a sheet along the bottom. The names and dates of its view are written in the
+    // room above it, inside the screen: none is under the card or off an edge.
+    const shown = () =>
+      page.locator('#marks .mark').evaluateAll((els) =>
+        els
+          .filter((e) => getComputedStyle(e).display !== 'none' && Number(getComputedStyle(e).opacity) > 0.5)
+          .map((e) => e.getBoundingClientRect())
+          .map((r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom })),
+      );
+    if (views[i] !== 'map') await expect.poll(async () => (await shown()).length, { timeout: 15_000 }).toBeGreaterThanOrEqual(6);
+    for (const mark of await shown()) {
+      expect(mark.bottom).toBeLessThanOrEqual(box!.y);
+      expect(mark.top).toBeGreaterThanOrEqual(56);
+      expect(mark.left).toBeGreaterThanOrEqual(0);
+      expect(mark.right).toBeLessThanOrEqual(390);
+    }
+    if (i < views.length - 1) await page.locator(`#story .tour-step[data-step="${i}"] .tour-nav button`).last().click();
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  // The last card's button ends the story and gives the map back.
+  await page.locator(`#story .tour-step[data-step="${views.length - 1}"] .tour-nav button`).last().click();
+  await expect(page.locator('#story')).toBeHidden();
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(page.locator('#search-form')).toBeVisible();
   expect(w.errors).toEqual([]);
 });

@@ -1196,6 +1196,72 @@ test('the guided tour opens over the local viewer and leaves it as it was', asyn
   await expect(page.locator('#results-list li')).toHaveCount(12);
 });
 
+test('the story on a sorted history: one more card, coloured by how sure each project is', async ({ page }) => {
+  test.slow(); // nine cards on a software renderer
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // The same demo, told it was sorted: counts by the way each chunk was placed, and a code per chunk.
+  const pattern = [1, 1, 1, 1, 2, 2, 3, 3, 4, 0];
+  await page.route('**/api/manifest', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), placed: [600, 2400, 1200, 1200, 600] } });
+  });
+  await page.route('**/api/buffers/placed', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: Buffer.from(Uint8Array.from({ length: 6000 }, (_, i) => pattern[i % 10]!)) });
+  });
+  await ready(page);
+  const canvas = page.locator(stage);
+  const done = (i: number) => expect(canvas).toHaveAttribute('data-story-done', String(i), { timeout: 15_000 });
+  // The page's own colours, to be given back.
+  await page.locator('#color-modes button[data-color="speaker"]').click();
+  await expect(canvas).toHaveAttribute('data-color', 'speaker');
+
+  await page.locator('#story-open').click();
+  await expect(page.locator('#story')).toBeVisible();
+  await expect(page.locator('#story .tour-step')).toHaveCount(9);
+  await done(0);
+  await expect(canvas).toHaveAttribute('data-color', 'project');
+
+  // The card about sorting: its shares are the manifest's counts, and the points take those colours.
+  await page.locator('#story .tour-dot').nth(7).click();
+  await done(7);
+  await expect(canvas).toHaveAttribute('data-arrange', 'map');
+  await expect(canvas).toHaveAttribute('data-color', 'certainty');
+  const sure = page.locator('#story .tour-step[data-step="7"] .tour-card');
+  await expect(sure).toContainText('How sure the sorting is');
+  await expect(sure).toContainText('40% of the chunks are proven: the files they worked on are in their project. 50% were placed with less to go on, and 10% could not be placed at all.');
+
+  // The last card is in project colours again, and going back colours by certainty again.
+  await page.keyboard.press('ArrowDown');
+  await done(8);
+  await expect(canvas).toHaveAttribute('data-color', 'project');
+  await page.keyboard.press('ArrowUp');
+  await done(7);
+  await expect(canvas).toHaveAttribute('data-color', 'certainty');
+
+  // Leaving from that card gives back the page's colours, not the card's, and remembers nothing new.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#story')).toBeHidden();
+  await expect(canvas).toHaveAttribute('data-color', 'speaker');
+  await expect(page.locator('#color-modes button[data-color="speaker"]')).toHaveAttribute('aria-checked', 'true');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('loci.view') ?? '{}').color)).toBe('speaker');
+  await expect.poll(() => page.evaluate(() => location.hash), { timeout: 20_000 }).toBe('#view=map&color=speaker');
+
+  // The tour and the story do not open over each other.
+  await page.locator('#tour-open').click();
+  await expect(page.locator('#tour')).toBeVisible();
+  await page.evaluate(() => {
+    location.hash = '#story';
+  });
+  await expect(canvas).toHaveAttribute('data-tour-done', '0', { timeout: 15_000 });
+  await expect(page.locator('#story')).toBeHidden();
+  await expect(canvas).toHaveAttribute('data-story', '0');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#tour')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test('conversation text is never interpreted as markup', async ({ page }) => {
   // The demo server is the real server code path; intercept one response to inject hostile text.
   await page.route('**/api/search?**', async (route) => {

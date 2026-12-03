@@ -16,6 +16,22 @@ describe('what the address bar can ask for', () => {
     expect(parseHash('#tour=-2', 8).tour).toBe(0);
   });
 
+  it('opens the story, optionally at a step, counted against its own deck', () => {
+    expect(parseHash('#story', 8, 9)).toEqual({ ...NO_REQUEST, story: 0 });
+    expect(parseHash('#story=4', 8, 9)).toEqual({ ...NO_REQUEST, story: 4 });
+    expect(parseHash('#story=8', 8, 9).story).toBe(8);
+    // The story has its own number of cards: one more than the tour here, and fewer there.
+    expect(parseHash('#story=99', 8, 9).story).toBe(8);
+    expect(parseHash('#story=99', 8, 3).story).toBe(2);
+    expect(parseHash('#tour=99', 8, 3).tour).toBe(7);
+    expect(parseHash('#story=abc', 8, 9).story).toBe(0);
+    expect(parseHash('#story=-2', 8, 9).story).toBe(0);
+    // Asking for one deck does not ask for the other, and the rest of a link is still read.
+    expect(parseHash('#story=2', 8, 9).tour).toBeNull();
+    expect(parseHash('#tour=2', 8, 9).story).toBeNull();
+    expect(parseHash('#story=2&color=time', 8, 9)).toEqual({ ...NO_REQUEST, story: 2, color: 'time' });
+  });
+
   it('runs a search, decoded and bounded', () => {
     expect(parseHash('#q=satellite%20orbit', 8)).toEqual({ ...NO_REQUEST, query: 'satellite orbit' });
     expect(parseHash('#q=satellite+orbit', 8).query).toBe('satellite orbit');
@@ -25,7 +41,7 @@ describe('what the address bar can ask for', () => {
   });
 
   it('ignores anything else', () => {
-    expect(NO_REQUEST).toEqual({ tour: null, query: null, view: null, color: null, project: null, reveal: null, particle: null, chunks: null });
+    expect(NO_REQUEST).toEqual({ tour: null, story: null, query: null, view: null, color: null, project: null, reveal: null, particle: null, chunks: null });
     expect(parseHash('', 8)).toEqual(NO_REQUEST);
     expect(parseHash('#', 8)).toEqual(NO_REQUEST);
     expect(parseHash('#section-2', 8)).toEqual(NO_REQUEST);

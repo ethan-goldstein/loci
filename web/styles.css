@@ -124,6 +124,11 @@ body {
   white-space: nowrap;
 }
 
+/* A button with a shorter name for a narrow screen carries both, and shows one. */
+.when-narrow {
+  display: none;
+}
+
 /* Solid enough that a region label drifting behind them does not show through. */
 .brand-row .ghost,
 .brand-row .badge {
@@ -1337,6 +1342,13 @@ body.touring .tooltip {
   }
   .brand p {
     margin: 0;
+  }
+  /* The wordmark, the badge and the buttons share one line, so the names are the short ones. */
+  .when-wide {
+    display: none;
+  }
+  .when-narrow {
+    display: inline;
   }
   .intro-card {
     padding: 20px 18px 18px;

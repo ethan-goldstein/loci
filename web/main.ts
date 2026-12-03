@@ -17,8 +17,11 @@ import type { ToggleName } from './hud.ts';
 import { Labels } from './Labels.ts';
 import { Marks } from './Marks.ts';
 import { OrbitRig } from './OrbitRig.ts';
+import type { ColorMode } from './palette.ts';
+import { hourBin, storyCards, storyFacts } from './story-logic.ts';
+import type { StoryCard, StoryExtra } from './story-logic.ts';
 import { setupTour } from './tour.ts';
-import { CARDS, fitRequest, formatHash, parseHash } from './tour-logic.ts';
+import { CARDS, RESULTS_URL, fitRequest, formatHash, parseHash } from './tour-logic.ts';
 import type { HashRequest, ViewState } from './tour-logic.ts';
 import type { TourFacts } from './tour-logic.ts';
 import { Trace } from './Trace.ts';
@@ -31,6 +34,11 @@ const APERTURE = 9;
 /** Seconds the particles take to glide from one arrangement to another. */
 const GLIDE = 1.1;
 const ORIGIN = new THREE.Vector3(0, 0, 0);
+
+/** True while a deck of cards (the tour or the story) has the page. It borrows the view and gives it back. */
+const touring = () => document.body.classList.contains('touring');
+/** How far the map moves over for a deck's cards: they stand on the left of a wide screen and along the bottom of a narrow one. */
+const deckShift = (): [right: number, up: number] => (!touring() ? [0, 0] : window.matchMedia('(max-width: 1100px)').matches ? [0, 0.2] : [0.13, 0]);
 
 /** True when a key press belongs to something being typed or adjusted, not to the viewer. */
 function typing(target: EventTarget | null): boolean {
@@ -530,7 +538,7 @@ async function start(): Promise<void> {
     if (e.key === '/' && !hud.searchHasFocus) {
       e.preventDefault();
       hud.focusSearch();
-    } else if (/^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target) && !tour.active && document.getElementById('intro')?.hidden !== false) {
+    } else if (/^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target) && !touring() && document.getElementById('intro')?.hidden !== false) {
       // 1 to 9 choose an arrangement, in the order of the tabs. Never while typing, touring or being welcomed.
       const name = ARRANGE[Number(e.key) - 1];
       if (name) requestArrange(name);
@@ -585,7 +593,7 @@ async function start(): Promise<void> {
   // --- resize and render loop -----------------------------------------------------------------
   let viewW = 1;
   let viewH = 1;
-  /** How far to slide the picture right and up, as fractions of the view. Zero outside the tour. */
+  /** How far to slide the picture right and up, as fractions of the view. */
   let viewShift: [right: number, up: number] = [0, 0];
   /** Slides the picture into the part of the screen that is free (the tour's cards, the panels around a shape). */
   const applyShift = () => {
@@ -713,6 +721,20 @@ async function start(): Promise<void> {
       const rect = document.querySelector(selector)?.getBoundingClientRect();
       return rect && rect.height > 0 ? rect[side] : fallback;
     };
+    // A window too small for its panels still gets something to draw in.
+    const area = (left: number, right: number, top: number, bottom: number) => {
+      const w = Math.max(120, right - left);
+      const h = Math.max(120, bottom - top);
+      return { w, h, cx: left + w / 2, cy: top + h / 2 };
+    };
+    if (touring()) {
+      // A deck of cards is open and the panels are put away. The live card stands on the left of
+      // a wide screen and is a sheet along the bottom of a narrow one. The picture gets the rest.
+      const card = document.querySelector<HTMLElement>('.tour:not([hidden]) .tour-step.live .tour-card');
+      // Dates and names are written just outside a shape, so the sheet is given a wider berth than a panel.
+      if (narrow) return area(16, viewW - 16, 64, viewH - 14 - (card?.offsetHeight ?? viewH * 0.48) - 34);
+      return area(Math.min(88, Math.max(20, viewW * 0.05)) + (card?.offsetWidth ?? 390) + 36, viewW - 28, 64, viewH - 44);
+    }
     let left = narrow ? 16 : edge('.left', 'right', 216) + 24;
     let right = viewW - (narrow ? 16 : 24);
     const top = edge('#search-form', 'bottom', 110) + 18;
@@ -731,10 +753,7 @@ async function start(): Promise<void> {
         else right = Math.min(right, rect.left - 18);
       }
     }
-    // A window too small for its panels still gets something to draw in.
-    const w = Math.max(120, right - left);
-    const h = Math.max(120, bottom - top);
-    return { w, h, cx: left + w / 2, cy: top + h / 2 };
+    return area(left, right, top, bottom);
   };
 
   /** Puts the camera where the current shape fills the free area, looking straight at it if it is flat. */
@@ -800,7 +819,8 @@ async function start(): Promise<void> {
       shapeWidth = free.w;
       frameShape(instant);
     } else {
-      viewShift = [0, 0];
+      // The map fills the view, and moves over while a deck's cards stand in front of it.
+      viewShift = deckShift();
       applyShift();
       const view = mapView();
       rig.autoRotate = true;
@@ -946,7 +966,7 @@ async function start(): Promise<void> {
    * tour, which borrows the view and gives it back.
    */
   const syncAddress = () => {
-    if (!addressLive || arriving > 0 || tour.active) return;
+    if (!addressLive || arriving > 0 || touring()) return;
     const link = formatHash(viewState());
     if (link !== linkWritten) writeAddress(link);
   };
@@ -982,7 +1002,7 @@ async function start(): Promise<void> {
       arriving++;
       void readEchoes()
         .then((reason) => {
-          if (reason === null && arrange === from && arrange !== 'echoes' && !tour.active) setArrange('echoes', { remember: false });
+          if (reason === null && arrange === from && arrange !== 'echoes' && !touring()) setArrange('echoes', { remember: false });
         })
         .finally(arrived);
     } else if (name === 'around') {
@@ -1001,8 +1021,8 @@ async function start(): Promise<void> {
    * the page opening, which falls back to the arrangement it was left in.
    */
   const applyRequest = (raw: HashRequest, first: boolean) => {
-    // A tour takes the selection for its own use, so an address that asks for both gets the tour.
-    const asked = fitRequest(raw.tour === null ? raw : { ...raw, particle: null }, manifest.n, manifest.projects.length);
+    // A deck of cards takes the selection for its own use, so an address that asks for both gets the deck.
+    const asked = fitRequest(raw.tour === null && raw.story === null ? raw : { ...raw, particle: null }, manifest.n, manifest.projects.length);
     const whole = asked.view !== null;
     arriving++;
     if (asked.color !== null && asked.color !== hud.colorMode) hud.setColorMode(asked.color, false);
@@ -1055,8 +1075,8 @@ async function start(): Promise<void> {
     trace.update(dt, time);
     if (!fitted && cloud.frame === 240) {
       fitted = true;
-      // If the tour is already open (the address asked for it), it is steering the camera: only note the home view.
-      fit(!tour.active);
+      // If a deck is already open (the address asked for it), it is steering the camera: only note the home view.
+      fit(!touring());
     }
     const settled = cloud.settled ? '1' : '0';
     if (canvas.dataset.settled !== settled) canvas.dataset.settled = settled;
@@ -1128,6 +1148,7 @@ async function start(): Promise<void> {
     rig.home();
   };
   const tour = setupTour(
+    { name: 'tour', cards: CARDS, finish: 'Explore the map', link: { text: 'Read the measured results', href: RESULTS_URL } },
     {
       facts,
       reset: tourReset,
@@ -1137,9 +1158,7 @@ async function start(): Promise<void> {
           resumeArrange = arrange;
           if (arrange !== 'map') setArrange('map', { instant: true, remember: false });
         }
-        // Cards sit on the left on a wide screen and along the bottom on a narrow one.
-        const narrow = window.matchMedia('(max-width: 1100px)').matches;
-        viewShift = !open ? [0, 0] : narrow ? [0, 0.2] : [0.13, 0];
+        viewShift = deckShift();
         resize();
         if (!open && resumeArrange !== 'map') setArrange(resumeArrange, { remember: false });
       },
@@ -1233,10 +1252,124 @@ async function start(): Promise<void> {
   );
   document.getElementById('tour-open')?.addEventListener('click', () => tour.open());
 
-  // The address can ask for the tour (#tour, #tour=3), for a search (#q=some+words) or for a view:
-  // an arrangement (#view=timeline) and with it the colours, one project, a date and a selected
-  // point. Without a view, the page opens in the arrangement it was left in.
-  const asked = parseHash(location.hash, CARDS.length);
+  // --- the story of this history ----------------------------------------------------------------
+  // A second deck on the same machinery. Each card lays the points out another way and says one
+  // thing counted from them: when each chunk was said, in which conversation and for which
+  // project. What was said is not given to the counting, so no card can quote it.
+  const storyExtra = (): StoryExtra => ({
+    demo: manifest.demo,
+    repeats: repeatsCache?.available ? (repeatsCache.items ?? []).map((item) => ({ sessions: item.sessions, times: item.occurrences })) : null,
+    placed: manifest.placed,
+  });
+  const storyNow = storyFacts(arrangeInput, storyExtra());
+  const storyDeck = storyCards(storyNow);
+  /** What keeps being repeated is read after the page opens, so the cards count again once it is there. */
+  const storyRecount = () => {
+    if (repeatsCache && storyNow.repeats === null) Object.assign(storyNow, storyFacts(arrangeInput, storyExtra()));
+  };
+  /** Counts the steps taken, so one that had to wait for an answer can tell it has been overtaken. */
+  let storyTurn = 0;
+  /** What the story borrowed, to give back when it closes. */
+  let storyResume: { arrange: ArrangeName; color: ColorMode; project: number | null } = { arrange: 'map', color: 'project', project: null };
+  const storyLight = (glow: [number, number][], dim = true) => {
+    cloud.setGlow(glow, dim);
+    canvas.dataset.storyGlow = String(glow.length);
+  };
+  const storyReset = () => {
+    storyTurn++;
+    tourReset();
+    canvas.dataset.storyGlow = '0';
+  };
+  /** Clears what the last card lit and lays the points out for this one, coloured by project unless the card is about something else. */
+  const storyShow = (view: ArrangeName, color: ColorMode = 'project') => {
+    storyReset();
+    if (hud.colorMode !== color) hud.setColorMode(color, false);
+    if (view !== arrange) setArrange(view, { remember: false });
+  };
+  const storySteps: Record<StoryCard['key'], () => void | Promise<void>> = {
+    all: () => storyShow('map'),
+    week: () => {
+      storyShow('timeline');
+      const week = storyNow.week;
+      // Chunks are numbered in the order they were said, so a week is a run of numbers.
+      if (week) storyLight(Array.from({ length: week.last - week.first + 1 }, (_, i) => [week.first + i, 1] as [number, number]));
+    },
+    project: () => storyShow('projects'),
+    talk: () => {
+      storyShow('sessions');
+      if (storyNow.longest) storyLight(chunksOf(storyNow.longest.session).map((p) => [p, 1] as [number, number]));
+    },
+    hours: () => {
+      storyShow('clock');
+      const busiest = storyNow.hours?.hour;
+      const hourOf = arrangeInput.hourOf;
+      if (busiest === undefined || !hourOf) return;
+      const glow: [number, number][] = [];
+      for (let i = 0; i < manifest.n; i++) if (hourBin(hourOf, ts[i]!) === busiest) glow.push([i, 0.8]);
+      storyLight(glow);
+    },
+    ties: () => {
+      storyShow('ties');
+      const tie = storyNow.tie;
+      if (!tie) return;
+      const glow: [number, number][] = [];
+      for (let i = 0; i < manifest.n; i++) if (projectOf[i] === tie.a || projectOf[i] === tie.b) glow.push([i, 0.5]);
+      storyLight(glow);
+    },
+    echoes: async () => {
+      // The rows are of what keeps being repeated: a list read once, which may still be on its way.
+      const turn = ++storyTurn;
+      const reason = await readEchoes();
+      if (turn !== storyTurn || !story.active) return;
+      storyRecount();
+      // With nothing repeated there are no rows to show, and the card says so over the map.
+      storyShow(reason === null ? 'echoes' : 'map');
+      const top = reason === null ? repeatsCache?.items?.[0] : undefined;
+      if (!top) return;
+      // The other rows are left as they are, to be read against the lit one.
+      storyLight(top.particles.map((p) => [p, 1] as [number, number]), false);
+      marks.setPick(0);
+    },
+    sure: () => storyShow('map', 'certainty'),
+    end: () => storyShow('map'),
+  };
+  const story = setupTour(
+    { name: 'story', cards: storyDeck, finish: 'Back to your view' },
+    {
+      facts: storyNow,
+      reset: storyReset,
+      shown: (open) => {
+        if (open) {
+          // The story borrows the whole picture: every project, in one view after another.
+          storyResume = { arrange, color: hud.colorMode, project: hud.focusedProject };
+          storyRecount();
+          if (hud.focusedProject !== null) hud.setProject(null);
+          // On the map the picture only has to move over for the cards. Any other view is left by the first card.
+          if (arrange === 'map') {
+            viewShift = deckShift();
+            resize();
+          }
+          return;
+        }
+        // Closing gives back the view, the colours and the project it was opened over.
+        if (hud.colorMode !== storyResume.color) hud.setColorMode(storyResume.color, false);
+        if (storyResume.project !== null) hud.setProject(storyResume.project);
+        if (arrange === 'map' && storyResume.arrange === 'map') {
+          viewShift = deckShift();
+          resize();
+        } else setArrange(storyResume.arrange, { again: true, remember: false });
+      },
+      steps: storyDeck.map((card) => storySteps[card.key]),
+    },
+    canvas,
+    reducedMotion,
+  );
+  document.getElementById('story-open')?.addEventListener('click', () => story.open());
+
+  // The address can ask for the tour (#tour, #tour=3), for the story (#story), for a search
+  // (#q=some+words) or for a view: an arrangement (#view=timeline) and with it the colours, one
+  // project, a date and a selected point. Without a view, the page opens in the arrangement it was left in.
+  const asked = parseHash(location.hash, CARDS.length, storyDeck.length);
   applyRequest(asked, true);
   if (STATIC) {
     // The welcome panel's "try" buttons press the real controls, so they show what a visitor would do.
@@ -1248,20 +1381,25 @@ async function start(): Promise<void> {
         tour: () => tour.open(),
       },
       // Someone who followed a link came for what it points at, not for the welcome.
-      asked.tour !== null || asked.query !== null || asked.view !== null,
+      asked.tour !== null || asked.story !== null || asked.query !== null || asked.view !== null,
     );
   }
   if (asked.tour !== null) tour.open(asked.tour);
+  else if (asked.story !== null) story.open(asked.story);
   else if (asked.query !== null) hud.search(asked.query);
   // From here the address follows the view.
   linkWritten = formatHash(viewState());
   addressLive = true;
   // The address changing under an open page (a link pasted in, or edited by hand) is the same request.
   window.addEventListener('hashchange', () => {
-    if (tour.active) return;
-    const next = parseHash(location.hash, CARDS.length);
+    if (touring()) return;
+    const next = parseHash(location.hash, CARDS.length, storyDeck.length);
     if (next.tour !== null) {
       tour.open(next.tour);
+      return;
+    }
+    if (next.story !== null) {
+      story.open(next.story);
       return;
     }
     applyRequest(next, false);
@@ -1282,7 +1420,7 @@ async function start(): Promise<void> {
       return;
     }
     const query = hud.query;
-    if (!tour.active) writeAddress(formatHash(viewState()) + (query ? `&q=${encodeURIComponent(query)}` : ''));
+    if (!touring()) writeAddress(formatHash(viewState()) + (query ? `&q=${encodeURIComponent(query)}` : ''));
     addressLive = false; // nothing may write over that before the page goes
     location.reload();
   });

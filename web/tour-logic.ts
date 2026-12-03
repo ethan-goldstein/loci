@@ -30,6 +30,8 @@ export const FIGURES = {
 export interface HashRequest {
   /** Open the tour, at this step (0 is the first). Null when the address does not ask for it. */
   tour: number | null;
+  /** Open the story of this history, at this step. Null when the address does not ask for it. */
+  story: number | null;
   /** Run this search on load. Null when the address does not ask for one. */
   query: string | null;
   /** Open in this arrangement. Null when the address does not name one. */
@@ -51,17 +53,18 @@ export interface HashRequest {
 }
 
 /** An address that asks for nothing. */
-export const NO_REQUEST: Readonly<HashRequest> = { tour: null, query: null, view: null, color: null, project: null, reveal: null, particle: null, chunks: null };
+export const NO_REQUEST: Readonly<HashRequest> = { tour: null, story: null, query: null, view: null, color: null, project: null, reveal: null, particle: null, chunks: null };
 
 /** A whole number written in digits and nothing else, or null. Short enough that it is exact. */
 const whole = (raw: string): number | null => (/^\d{1,9}$/.test(raw) ? Number(raw) : null);
 
 /**
- * Reads what a location hash asks for: `#tour`, `#tour=3`, `#q=some+words`, and the parts of a
- * link to a view (`view`, `color`, `project`, `t`, `p`, `n`). Anything else is ignored, and every
- * value is either a name from a fixed list or a number: the address never chooses anything else.
+ * Reads what a location hash asks for: `#tour`, `#tour=3`, `#story`, `#story=2`, `#q=some+words`,
+ * and the parts of a link to a view (`view`, `color`, `project`, `t`, `p`, `n`). Anything else is
+ * ignored, and every value is either a name from a fixed list or a number: the address never
+ * chooses anything else. `steps` and `storySteps` are how many cards each deck has.
  */
-export function parseHash(hash: string, steps: number): HashRequest {
+export function parseHash(hash: string, steps: number, storySteps = steps): HashRequest {
   const out: HashRequest = { ...NO_REQUEST };
   const body = hash.startsWith('#') ? hash.slice(1) : hash;
   if (!body) return out;
@@ -69,9 +72,9 @@ export function parseHash(hash: string, steps: number): HashRequest {
     const eq = part.indexOf('=');
     const key = eq < 0 ? part : part.slice(0, eq);
     const raw = eq < 0 ? '' : part.slice(eq + 1);
-    if (key === 'tour') {
+    if (key === 'tour' || key === 'story') {
       const n = /^\d{1,2}$/.test(raw) ? Number(raw) : 0;
-      out.tour = Math.min(Math.max(0, n), Math.max(0, steps - 1));
+      out[key] = Math.min(Math.max(0, n), Math.max(0, (key === 'tour' ? steps : storySteps) - 1));
     } else if (key === 'q') {
       let text: string;
       try {
@@ -161,9 +164,10 @@ export interface TourFacts {
   repeat?: { text: string; sessions: number } | null;
 }
 
-export interface Card {
+/** One card of a deck: a title, and paragraphs written from what the deck knows by then. */
+export interface Card<F = TourFacts> {
   title: string;
-  body: (f: TourFacts) => string[];
+  body: (f: F) => string[];
 }
 
 const n = (x: number | undefined) => (x ?? 0).toLocaleString('en-US');
